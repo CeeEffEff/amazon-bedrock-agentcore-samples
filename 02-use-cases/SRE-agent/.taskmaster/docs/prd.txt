@@ -1,0 +1,1583 @@
+========================================
+PRODUCT REQUIREMENTS DOCUMENT (PRD)
+========================================
+Project: SRE Multi-Agent System - AWS to GCP Migration
+Version: 1.0
+Date: 2025-10-31
+Status: READY FOR IMPLEMENTATION
+Estimated Timeline: 3-5 weeks (includes 1 week for API verification)
+Branch: gcp-adk
+
+========================================
+OVERVIEW
+========================================
+
+PROBLEM STATEMENT
+-----------------
+The SRE Multi-Agent System is currently deeply integrated with AWS-specific services, particularly Amazon Bedrock AgentCore, Bedrock Memory, and AWS Cognito. This creates vendor lock-in, limits flexibility, and prevents leveraging Google Cloud Platform's (GCP) superior agent development capabilities.
+
+SOLUTION
+--------
+Migrate the entire SRE Agent system from AWS to GCP infrastructure using:
+- Vertex AI for LLM services (Claude models)
+- Agent Development Kit (ADK) + Agent Engine for multi-agent orchestration
+- Memory Bank for long-term agent memory
+- Cloud Identity Platform for authentication
+- Cloud Storage, Artifact Registry, and Cloud IAM for infrastructure
+
+GOALS
+-----
+1. Achieve feature parity with current AWS implementation
+2. Maintain all existing functionality (4 specialist agents, MCP tools, memory, auth)
+3. Leverage GCP's native MCP support via ADK
+4. Preserve existing LangGraph orchestration investment
+5. Enable future flexibility (can refactor to pure ADK later)
+6. Maintain or improve cost efficiency (target: 5-10% savings)
+7. Zero data loss during migration
+8. Performance within 10% of AWS baseline
+
+VALUE PROPOSITION
+-----------------
+- Better Developer Experience: ADK provides superior tooling vs AgentCore
+- Native MCP Support: No custom gateway implementation needed
+- Claude Model Access: Same Claude 3.7 Sonnet, plus Claude Sonnet 4 (October 2025)
+- Reduced Vendor Lock-in: Cloud-agnostic LangGraph + GCP-specific services
+- Cost Optimization: 5-10% savings from cheaper storage costs
+- Future-Ready: Access to Agent Garden, Agent2Agent protocol, multi-cloud flexibility
+
+WHO IS THIS FOR?
+----------------
+- Engineering Team: Clear implementation roadmap
+- DevOps Team: Deployment and infrastructure guidance
+- Stakeholders: Business case, timeline, and risk assessment
+- Future Developers: Comprehensive documentation of architecture decisions
+
+========================================
+CORE FEATURES (SERVICE MIGRATIONS)
+========================================
+
+FEATURE 1: LLM PROVIDER MIGRATION
+----------------------------------
+What: Replace Amazon Bedrock with Vertex AI for Claude model access
+
+AWS Service: Amazon Bedrock (Claude 3.7 Sonnet)
+GCP Equivalent: Vertex AI Model Garden (Claude 3.7 Sonnet GA, Claude Sonnet 4 available)
+
+Why Important:
+- Core LLM service for all agent reasoning
+- Critical for continued Claude model access
+- Foundation for all other agent capabilities
+
+Technical Details:
+- Model: claude-3-7-sonnet@20250318 (GA) or claude-sonnet-4-20250514
+- Pricing: ~$3/million tokens (same as AWS)
+- Features: Citations (GA), Batch predictions (Preview, 50% cost reduction), Prompt caching (Preview)
+- API: Replace langchain-aws ChatBedrock with langchain-google-vertexai ChatVertexAI
+
+Code Locations:
+- sre_agent/llm_utils.py:95-104 - LLM initialization
+- sre_agent/constants.py:26-30 - Model configuration
+- pyproject.toml:35-40 - Dependencies
+
+Migration Complexity: LOW (1-2 days)
+
+---
+
+FEATURE 2: MULTI-AGENT GATEWAY MIGRATION
+-----------------------------------------
+What: Replace Amazon Bedrock AgentCore Gateway with Vertex AI Agent Engine + ADK
+
+AWS Service: Amazon Bedrock AgentCore (Gateway + Runtime)
+GCP Equivalent: Vertex AI Agent Engine + Agent Development Kit (ADK)
+
+Why Important:
+- Orchestrates all specialist agents (K8s, Logs, Metrics, Runbooks)
+- Manages MCP protocol routing to backend tools
+- Provides session state management
+- THIS WAS THE BIGGEST CHALLENGE - Resolved by ADK's native MCP support
+
+Technical Details:
+- ADK: Open-source framework for multi-agent systems (GA)
+- Native MCP Support: Connect to existing FastAPI backend servers
+- LangGraph Integration: Keep existing orchestration, use ADK for MCP tools only
+- Agent2Agent Protocol: Cross-framework communication capability
+- HTTPS Required: Agent Engine only works with HTTPS endpoints (add TLS termination)
+
+Architecture Decision: HYBRID APPROACH
+- Keep existing LangGraph multi-agent orchestration (90% of codebase)
+- Use ADK specifically for MCP tool integration
+- Deploy via Vertex AI Agent Engine
+- Rationale: Fastest migration (3-5 weeks vs 6-8 weeks for full ADK rewrite)
+
+Backend Server Compatibility:
+- NO CHANGES REQUIRED to existing FastAPI servers in backend/
+- backend/k8s_server.py - Kubernetes MCP server (cloud-agnostic)
+- backend/logs_server.py - Logs MCP server (cloud-agnostic)
+- backend/metrics_server.py - Metrics MCP server (cloud-agnostic)
+- backend/runbooks_server.py - Runbooks MCP server (cloud-agnostic)
+- ADK MCP integration connects to these existing HTTP endpoints
+
+Code Locations:
+- gateway/ - Complete gateway infrastructure (REMOVE)
+- deployment/deploy_agent_runtime.py - Runtime deployment (REPLACE)
+- sre_agent/graph_builder.py - MCP tool loading (UPDATE)
+
+New Files:
+- gcp_gateway/adk_mcp_setup.py - ADK MCP integration (~100 lines)
+- gcp_gateway/config.yaml - Gateway configuration (~50 lines)
+
+Migration Complexity: MEDIUM (1-2 weeks)
+
+CRITICAL WARNING: ADK MCP API VERIFICATION REQUIRED
+The ADK MCP integration code is conceptual based on documentation research.
+Before implementation, MUST verify against:
+- Official ADK documentation: https://google.github.io/adk-docs/mcp/
+- ADK samples repository: https://github.com/google/adk-samples
+- Actual SDK API patterns (may have changed since document creation)
+
+---
+
+FEATURE 3: MEMORY SYSTEM MIGRATION
+-----------------------------------
+What: Replace Amazon Bedrock Memory with Vertex AI Memory Bank
+
+AWS Service: Amazon Bedrock Memory
+GCP Equivalent: Vertex AI Memory Bank + Vector Search + Firestore
+
+Why Important:
+- Stores user preferences (communication style, escalation patterns)
+- Maintains infrastructure knowledge (dependencies, common issues)
+- Records investigation history (past incidents, resolutions)
+- Enables personalized agent behavior across sessions
+
+Technical Details:
+- Memory Bank: Managed long-term memory service (Public Preview since July 2025)
+- Status: PUBLIC PREVIEW - Not production-ready, use with caution
+- Launch: July 2025 (recently launched)
+- Features: User-scoped memory, similarity search, automatic extraction, TTL-based expiration
+- Integrated with: ADK, Agent Engine Sessions, LangGraph/CrewAI
+- Pricing: TBD (Preview service, pricing not yet announced)
+
+Memory Architecture:
+- User Preferences: Memory Bank user-scoped memories
+- Infrastructure Knowledge: Vertex AI Vector Search for semantic queries
+- Investigation Summaries: Firestore for structured data storage
+
+Namespace Strategy:
+- preferences: User communication and escalation preferences
+- infrastructure: System dependencies and known issues
+- investigations: Historical incident summaries and resolutions
+
+Code Locations:
+- sre_agent/memory/client.py - Memory client wrapper (UPDATE imports)
+
+New Files:
+- sre_agent/memory/vertex_memory_client.py - Memory Bank client wrapper (~200 lines)
+
+Migration Complexity: MEDIUM (3-5 days)
+
+RISK WARNING: Memory Bank is in Public Preview
+- Not recommended for production use (Preview status)
+- Pricing unknown, may impact cost projections
+- Consider fallback: Vector Search + Firestore only
+- Alternative: Defer Memory Bank migration until GA
+
+---
+
+FEATURE 4: AUTHENTICATION MIGRATION
+------------------------------------
+What: Replace AWS Cognito with Cloud Identity Platform
+
+AWS Service: AWS Cognito (User Pools, OAuth2/OIDC)
+GCP Equivalent: Cloud Identity Platform (Firebase Auth)
+
+Why Important:
+- User authentication and access control
+- Gateway authentication (24-hour token expiry)
+- OAuth2/OIDC token issuance
+
+Technical Details:
+- Cloud Identity Platform: Direct Cognito equivalent (GA)
+- Better Ratings: Ease of administration 9.7/10 (vs Cognito 8.7/10), Support quality 8.8/10 (vs Cognito 7.5/10)
+- Pricing: Free tier (50k MAU), similar pricing thereafter
+- Integration: Identity-Aware Proxy (IAP) for automatic OAuth 2.0 client creation
+
+Token Generation:
+- Current AWS: gateway/generate_token.py creates 24-hour Cognito tokens
+- GCP Equivalent: gcp_gateway/generate_token.py (MUST CREATE)
+- Action Required: Implement token refresh logic matching AWS behavior
+
+Code Locations:
+- deployment/setup_cognito.sh - Cognito setup (REMOVE)
+- gateway/generate_token.py - Token generation (REMOVE)
+
+New Files:
+- deployment/setup_identity_platform.sh - Cloud Identity setup (~50 lines)
+- gcp_gateway/generate_token.py - Token generation for Identity Platform (REQUIRED)
+
+Migration Complexity: LOW (2-3 days)
+
+---
+
+FEATURE 5: STORAGE MIGRATION
+-----------------------------
+What: Replace Amazon S3 with Google Cloud Storage (GCS)
+
+AWS Service: Amazon S3
+GCP Equivalent: Google Cloud Storage (GCS)
+
+Why Important:
+- Stores OpenAPI specifications for gateway targets
+- MCP tool schema files
+- Configuration data
+
+Technical Details:
+- S3 Compatibility: GCS provides XML API compatibility with HMAC authentication (limited)
+- CRITICAL: boto3 does NOT work with GCS - must use google-cloud-storage SDK
+- Code Changes: ~50-100 lines for typical S3 usage patterns
+- URI Format: gs:// instead of s3://
+- Unsupported Features: S3 Select, Object Lock, some advanced S3 features
+- Cost: ~$0.020/GB (vs AWS $0.023/GB) = 13% cheaper
+
+Migration Requirements:
+- Replace boto3 S3 client with google-cloud-storage client
+- Update all S3 bucket references to GCS bucket names
+- Update gateway/config.yaml.example bucket configuration
+
+Code Locations:
+- gateway/config.yaml.example:23-27 - S3 bucket configuration
+
+Migration Complexity: LOW (1 day)
+
+---
+
+FEATURE 6: CONTAINER REGISTRY MIGRATION
+----------------------------------------
+What: Replace Amazon ECR with Google Artifact Registry
+
+AWS Service: Amazon Elastic Container Registry (ECR)
+GCP Equivalent: Google Artifact Registry
+
+Why Important:
+- Hosts agent runtime container images
+- Required for Agent Engine deployment
+
+Technical Details:
+- Multi-format Support: Docker, Maven, NPM, Python, OS packages
+- Native GCP Integration: IAM, Cloud Build, GKE, Cloud Run
+- Security: Vulnerability scanning, lifecycle policies, immutable tags
+- URI Format: REGION-docker.pkg.dev/PROJECT-ID/REPO-NAME/IMAGE:TAG
+- Cost: ~$0.10/GB-month (same as ECR)
+
+Migration Requirements:
+- Update build_and_deploy.sh Docker commands
+- Replace ECR URIs with Artifact Registry paths
+- Update deployment scripts with new registry authentication
+
+Code Locations:
+- deployment/build_and_deploy.sh - Build and push commands
+- deployment/deploy_agent_runtime.py:234 - Container URI parameter
+
+Migration Complexity: LOW (1 day)
+
+---
+
+FEATURE 7: IAM & PERMISSIONS MIGRATION
+---------------------------------------
+What: Replace AWS IAM with Google Cloud IAM
+
+AWS Service: AWS Identity and Access Management (IAM)
+GCP Equivalent: Google Cloud IAM
+
+Why Important:
+- Role-based access control for all services
+- Service account permissions
+- Gateway execution roles
+- Bedrock/Vertex AI service access
+
+Technical Details:
+- Similar RBAC Model: Roles, permissions, service accounts
+- Service Accounts: Equivalent to IAM roles (email-based identifiers)
+- Workload Identity: For containerized workloads (GKE/Cloud Run)
+- Fine-grained Permissions: Per-service, per-resource control
+
+Required Permissions (Service Account):
+- aiplatform.admin - Vertex AI management
+- storage.admin - Cloud Storage access
+- artifactregistry.admin - Container registry
+- identityplatform.admin - Auth management
+- logging.admin - Observability
+
+Migration Requirements:
+- Map IAM Role ARNs to Service Account emails
+- Update role policies to IAM bindings
+- Use Workload Identity for containerized deployments
+
+Code Locations:
+- gateway/config.yaml.example:11-12 - Role configuration
+- deployment/deploy_agent_runtime.py:232-238 - Role ARN requirement
+
+Migration Complexity: LOW (2-3 days)
+
+---
+
+FEATURE 8: SDK & CLIENT LIBRARY MIGRATION
+------------------------------------------
+What: Replace boto3/botocore with Google Cloud Client Libraries
+
+AWS SDK: boto3==1.39.7, botocore==1.39.7, awscli==1.41.7
+GCP SDKs: google-cloud-* packages
+
+Why Important:
+- Programmatic access to all GCP services
+- Foundation for all service interactions
+- API client initialization throughout codebase
+
+Required Libraries:
+- google-cloud-aiplatform>=1.68.0 - Vertex AI
+- google-cloud-storage>=2.18.0 - GCS
+- google-cloud-identity>=1.0.0 - Cloud Identity
+- google-cloud-artifact-registry>=1.11.0 - Artifact Registry
+- google-cloud-logging>=3.11.0 - Cloud Logging (replaces CloudWatch)
+- opentelemetry-sdk>=1.25.0 - Telemetry (cloud-agnostic)
+- opentelemetry-exporter-gcp-trace>=1.6.0 - GCP tracing
+
+Keep (Cloud-Agnostic):
+- langgraph>=0.5.4 - Multi-agent orchestration
+- langchain-anthropic>=0.3.17 - Direct Anthropic API
+- anthropic>=0.57.1 - Anthropic SDK
+
+Migration Requirements:
+- Update pyproject.toml dependencies
+- Replace boto3 client initialization throughout codebase
+- Update import statements
+
+Migration Complexity: LOW (2-3 days)
+
+========================================
+USER EXPERIENCE
+========================================
+
+USER PERSONAS
+-------------
+1. SRE Engineer (Primary)
+   - Investigates infrastructure incidents
+   - Queries specialized agents for K8s, logs, metrics, runbooks
+   - Expects fast, accurate responses with investigation reports
+   - Values: Speed, accuracy, context-aware recommendations
+
+2. Platform Engineer (Secondary)
+   - Deploys and maintains the SRE Agent system
+   - Manages agent configuration, memory, authentication
+   - Values: Clear deployment procedures, observability, reliability
+
+3. Developer/Contributor (Tertiary)
+   - Extends agent capabilities, adds new tools
+   - Modifies prompts, adds new specialist agents
+   - Values: Clear code structure, documentation, extensibility
+
+MIGRATION IMPACT ON USER EXPERIENCE
+------------------------------------
+Goal: ZERO IMPACT on end-user experience
+
+Before Migration (AWS):
+1. User authenticates via Cognito token
+2. User submits investigation query via CLI: `sre-agent --prompt "Check pod failures in prod"`
+3. Coordinator agent delegates to specialist agents (K8s, Logs, Metrics)
+4. Agents invoke MCP tools via AgentCore Gateway
+5. Bedrock Memory recalls user preferences and past incidents
+6. Investigation report generated, memory updated
+7. User receives comprehensive response
+
+After Migration (GCP):
+1. User authenticates via Cloud Identity Platform token (TRANSPARENT)
+2. User submits investigation query via CLI: `sre-agent --prompt "Check pod failures in prod"` (IDENTICAL)
+3. Coordinator agent delegates to specialist agents (K8s, Logs, Metrics) (IDENTICAL - LangGraph preserved)
+4. Agents invoke MCP tools via ADK MCP integration (TRANSPARENT)
+5. Memory Bank recalls user preferences and past incidents (TRANSPARENT)
+6. Investigation report generated, memory updated (IDENTICAL)
+7. User receives comprehensive response (IDENTICAL)
+
+USER-FACING CHANGES
+-------------------
+1. CLI Provider Option: --provider anthropic OR --provider vertex-ai (was: anthropic or bedrock)
+2. Environment Variables: GCP-specific instead of AWS-specific (GOOGLE_CLOUD_PROJECT vs AWS_PROFILE)
+3. Token Refresh: Cloud Identity token generation (behavior identical, implementation different)
+
+NO CHANGES:
+- CLI command structure
+- Investigation query format
+- Agent coordination behavior
+- MCP tool functionality
+- Memory recall behavior
+- Report format and quality
+
+SUCCESS CRITERIA
+----------------
+- User cannot distinguish between AWS and GCP implementations from usage perspective
+- Same CLI commands work identically
+- Same investigation quality and speed
+- Same memory-based personalization
+
+========================================
+TECHNICAL ARCHITECTURE
+========================================
+
+HIGH-LEVEL ARCHITECTURE
+-----------------------
+
+BEFORE (AWS):
+```
+User Request
+    ↓
+AWS Cognito (Auth)
+    ↓
+Amazon Bedrock AgentCore Gateway
+    ├─> MCP Protocol Router
+    ├─> Multi-agent Coordinator
+    └─> Session Management
+        ↓
+    ┌───┴────┐
+    ↓        ↓
+Bedrock LLM  Bedrock Memory
+(Claude)     (Long-term Memory)
+    ↓
+MCP Backend Servers
+├─> K8s Server (localhost:8001)
+├─> Logs Server (localhost:8002)
+├─> Metrics Server (localhost:8003)
+└─> Runbooks Server (localhost:8004)
+```
+
+AFTER (GCP - HYBRID APPROACH):
+```
+User Request
+    ↓
+Cloud Identity Platform (Auth)
+    ↓
+Vertex AI Agent Engine + ADK
+    ├─> Native MCP Support
+    ├─> LangGraph Multi-agent Orchestration (PRESERVED)
+    └─> Session Management
+        ↓
+    ┌───┴────┬──────────────┐
+    ↓        ↓              ↓
+Vertex AI   Memory Bank    Firestore
+(Claude)    (User Memory)  (Structured Data)
+    ↓
+MCP Backend Servers (UNCHANGED)
+├─> K8s Server (HTTPS endpoint)
+├─> Logs Server (HTTPS endpoint)
+├─> Metrics Server (HTTPS endpoint)
+└─> Runbooks Server (HTTPS endpoint)
+```
+
+COMPONENT DETAILS
+-----------------
+
+1. LLM Service Layer
+   - Provider Abstraction: sre_agent/llm_utils.py
+   - Supports: anthropic (direct API) or vertex-ai (GCP)
+   - Model Config: sre_agent/constants.py
+   - Error Handling: Provider-specific helpful error messages
+
+2. Multi-Agent Orchestration
+   - Framework: LangGraph (PRESERVED)
+   - Coordinator: sre_agent/orchestration/
+   - Specialist Agents: sre_agent/agents/ (K8s, Logs, Metrics, Runbooks)
+   - Agent Communication: State graph, conditional routing
+
+3. MCP Gateway Layer
+   - Implementation: ADK MCP integration (gcp_gateway/adk_mcp_setup.py)
+   - Backend Servers: Existing FastAPI servers (NO CHANGES)
+   - Protocol: MCP over HTTP/HTTPS
+   - Tool Discovery: ADK automatic discovery from MCP endpoints
+
+4. Memory System
+   - Client Wrapper: sre_agent/memory/client.py
+   - Implementation: sre_agent/memory/vertex_memory_client.py
+   - Backends: Memory Bank (user preferences), Vector Search (semantic), Firestore (structured)
+   - Namespaces: preferences, infrastructure, investigations
+
+5. Authentication & Authorization
+   - Platform: Cloud Identity Platform
+   - Token Management: gcp_gateway/generate_token.py
+   - Token Lifetime: 24 hours (matches AWS Cognito)
+   - Setup: deployment/setup_identity_platform.sh
+
+6. Deployment Infrastructure
+   - Container Registry: Artifact Registry (REGION-docker.pkg.dev)
+   - Deployment Target: Vertex AI Agent Engine
+   - Build Script: deployment/build_and_deploy.sh
+   - Deploy Script: deployment/deploy_to_vertex_ai.py
+
+DATA MODELS
+-----------
+
+1. Agent State (LangGraph State) - UNCHANGED
+   - User query, agent responses, tool results, investigation summary
+
+2. Memory Schema (UPDATED for Memory Bank)
+   - User Preferences: {actor_id, preferences, communication_style}
+   - Infrastructure Knowledge: {component, dependencies, common_issues}
+   - Investigation History: {incident_id, summary, resolution, timestamp}
+
+3. MCP Tool Schema - UNCHANGED
+   - Existing OpenAPI specifications for K8s, Logs, Metrics, Runbooks tools
+
+4. Configuration Models (UPDATED)
+   - GCPConfig: project, region, vertex_ai_location, memory_bank_endpoint
+   - ModelConfig: vertex_ai_model_id, anthropic_model_id, parameters
+
+API INTEGRATIONS
+----------------
+
+1. Vertex AI API
+   - Model Invocation: ChatVertexAI client
+   - Streaming: Supported
+   - Authentication: Service account or ADC (Application Default Credentials)
+
+2. Memory Bank API
+   - Operations: create_memory, create_memory_event, query_memories
+   - Authentication: IAM permissions (aiplatform.admin)
+   - Endpoint: https://aiplatform.googleapis.com
+
+3. Agent Engine API
+   - Agent Deployment: CustomContainerTrainingJob
+   - Session Management: ADK Session API
+   - Tool Invocation: MCP protocol via ADK
+
+4. Cloud Identity API
+   - Tenant Management: Create and manage auth tenants
+   - Token Issuance: OAuth2/OIDC tokens
+   - User Management: CRUD operations on users
+
+5. Backend MCP APIs - UNCHANGED
+   - K8s API: GET /pods, /deployments, /nodes
+   - Logs API: GET /logs, /search
+   - Metrics API: GET /metrics, /query
+   - Runbooks API: GET /runbooks, POST /execute
+
+INFRASTRUCTURE REQUIREMENTS
+----------------------------
+
+GCP Project Setup:
+- Project ID: User-specified
+- Billing: Enabled
+- APIs Enabled:
+  * Vertex AI API (aiplatform.googleapis.com)
+  * Cloud Storage API (storage.googleapis.com)
+  * Identity Platform API (identitytoolkit.googleapis.com)
+  * Artifact Registry API (artifactregistry.googleapis.com)
+  * Cloud Logging API (logging.googleapis.com)
+
+Service Account:
+- Name: sre-agent-service-account
+- Roles:
+  * aiplatform.admin
+  * storage.admin
+  * artifactregistry.admin
+  * identityplatform.admin
+  * logging.admin
+
+Compute Resources:
+- Agent Runtime: n1-standard-4 (4 vCPU, 15 GB RAM)
+- Backend Servers: Existing infrastructure (cloud-agnostic)
+- Scaling: Auto-scaling via Agent Engine
+
+Network:
+- HTTPS Endpoints: Required for Agent Engine MCP integration
+- TLS Certificates: Let's Encrypt or GCP-managed certs
+- Firewall Rules: Allow HTTPS inbound to backend servers
+
+Development Environment:
+- Python: 3.12+
+- gcloud CLI: Installed and authenticated
+- Docker: For container builds
+- Git: gcp-adk branch
+
+========================================
+DEVELOPMENT ROADMAP
+========================================
+
+MVP DEFINITION
+--------------
+An SRE Agent system running on GCP that:
+1. Accepts investigation queries via CLI
+2. Coordinates 4 specialist agents (K8s, Logs, Metrics, Runbooks)
+3. Invokes MCP tools via ADK integration
+4. Stores and retrieves user/infrastructure memory
+5. Authenticates users via Cloud Identity Platform
+6. Generates investigation reports identical to AWS version
+
+MVP MUST HAVE:
+- Vertex AI LLM integration (Claude models)
+- ADK MCP gateway for tool routing
+- LangGraph multi-agent orchestration (preserved)
+- Memory Bank integration
+- Cloud Identity authentication
+- Container deployment to Artifact Registry
+- CLI with provider selection
+
+MVP DOES NOT NEED:
+- Advanced Memory Bank features (basic storage/retrieval sufficient)
+- Observability/monitoring migration (can use Cloud Logging minimally)
+- Performance optimization (acceptable within 10% of AWS baseline)
+- Multi-region deployment
+- Advanced IAM policies (basic service account sufficient)
+
+PHASE 1: FOUNDATION (Week 1)
+-----------------------------
+Goal: Establish GCP infrastructure and update core dependencies
+
+Tasks:
+1.1 GCP Project Setup
+    - Create GCP project
+    - Enable required APIs (Vertex AI, Storage, Identity Platform, Artifact Registry, Logging)
+    - Create service account with required roles
+    - Configure gcloud CLI authentication
+
+1.2 Dependency Migration
+    - Update pyproject.toml
+      * Remove: langchain-aws, boto3, botocore, awscli, bedrock-agentcore, aws-opentelemetry-distro
+      * Add: google-cloud-aiplatform, langchain-google-vertexai, google-cloud-storage, google-cloud-identity, google-cloud-artifact-registry, google-cloud-logging, opentelemetry-sdk
+    - Run dependency installation
+    - Verify no import errors
+
+1.3 Configuration Updates
+    - Update sre_agent/.env.example
+      * Add: GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_REGION, AGENT_ENGINE_ID
+      * Remove: AWS_PROFILE, AWS_DEFAULT_REGION
+    - Update sre_agent/constants.py
+      * Rename AWSConfig to GCPConfig
+      * Add vertex_ai_model_id, vertex_ai_location, memory_bank_endpoint
+      * Update get_model_config() to support vertex-ai provider
+
+1.4 LLM Provider Integration
+    - Update sre_agent/llm_utils.py
+      * Add import: from langchain_google_vertexai import ChatVertexAI
+      * Implement _create_vertex_ai_llm()
+      * Update create_llm_with_error_handling() to support vertex-ai
+      * Add Vertex AI-specific error messages
+    - Update sre_agent/cli.py
+      * Change --provider choices to ["anthropic", "vertex-ai"]
+      * Update default to vertex-ai
+
+1.5 Testing Phase 1
+    - Test LLM provider switching: sre-agent --provider vertex-ai --prompt "test"
+    - Test Anthropic fallback: sre-agent --provider anthropic --prompt "test"
+    - Verify error handling for missing credentials
+    - Validate configuration loading
+
+Deliverable: SRE Agent can invoke Vertex AI LLMs successfully
+
+---
+
+PHASE 2: MCP GATEWAY MIGRATION (Week 1-2)
+------------------------------------------
+Goal: Replace AgentCore Gateway with ADK MCP integration
+
+Tasks:
+2.1 ADK MCP Setup (CRITICAL: API VERIFICATION REQUIRED)
+    - Research current ADK MCP API documentation (https://google.github.io/adk-docs/mcp/)
+    - Review ADK samples repository (https://github.com/google/adk-samples)
+    - VERIFY all API patterns before implementation
+    - Create gcp_gateway/adk_mcp_setup.py
+      * Initialize Vertex AI (aiplatform.init)
+      * Define MCP tool connections to backend servers
+      * Implement create_mcp_agent() function
+      * PLACEHOLDER CODE IN DOCS - MUST VERIFY ACTUAL SDK APIS
+
+2.2 Backend Server Configuration
+    - Verify backend servers are running and accessible
+      * backend/k8s_server.py (port 8001)
+      * backend/logs_server.py (port 8002)
+      * backend/metrics_server.py (port 8003)
+      * backend/runbooks_server.py (port 8004)
+    - NO CODE CHANGES to backend servers (cloud-agnostic)
+    - Add HTTPS/TLS termination for production (nginx/Traefik)
+    - Create gcp_gateway/config.yaml with backend endpoints
+
+2.3 LangGraph Integration
+    - Update sre_agent/graph_builder.py
+      * Replace: from bedrock_agentcore.mcp import load_mcp_tools
+      * Add: from gcp_gateway.adk_mcp_setup import create_mcp_agent
+      * Update load_tools_for_agent() to use ADK agent.tools
+    - Preserve existing LangGraph state graph structure
+    - Preserve existing agent coordination logic
+
+2.4 Testing Phase 2
+    - Test individual MCP tool invocations
+      * K8s agent: kubectl get pods equivalent
+      * Logs agent: Log search query
+      * Metrics agent: Metric query
+      * Runbooks agent: Runbook retrieval
+    - Test multi-agent coordination
+    - Verify state passing between agents
+    - Compare responses with AWS version for parity
+
+Deliverable: Multi-agent system routes MCP tools via ADK successfully
+
+---
+
+PHASE 3: MEMORY SYSTEM MIGRATION (Week 2-3)
+--------------------------------------------
+Goal: Replace Bedrock Memory with Memory Bank
+
+Tasks:
+3.1 Memory Bank Client Implementation
+    - Create sre_agent/memory/vertex_memory_client.py
+      * Import: google.cloud.aiplatform_v1beta1 MemoryBankServiceClient
+      * Implement VertexAIMemoryClient class
+      * Methods: __init__, _initialize_memory, save_event, retrieve_memories
+      * Handle memory creation, event storage, similarity search
+      * CAUTION: Memory Bank is PUBLIC PREVIEW (use with caution)
+
+3.2 Memory Client Wrapper Update
+    - Update sre_agent/memory/client.py
+      * Replace: from bedrock_agentcore.memory import MemoryClient
+      * Add: from .vertex_memory_client import VertexAIMemoryClient as MemoryClient
+    - Preserve existing memory namespace strategy
+      * preferences: User communication and escalation preferences
+      * infrastructure: System dependencies and known issues
+      * investigations: Historical incident summaries
+
+3.3 Memory Fallback Strategy (RISK MITIGATION)
+    - Option A: Use Memory Bank (Preview risk)
+    - Option B: Use Vector Search + Firestore only (GA services)
+    - Decision: Implement Memory Bank with Firestore fallback
+    - Document preview limitations in deployment guide
+
+3.4 Memory Migration Script
+    - Create scripts/migrate_memory_to_gcp.py
+      * Export existing Bedrock Memory data
+      * Transform to Memory Bank format
+      * Import to Memory Bank via API
+      * Validate data integrity
+
+3.5 Testing Phase 3
+    - Test memory storage (save_event)
+    - Test memory retrieval (retrieve_memories)
+    - Test similarity search accuracy
+    - Test cross-session memory persistence
+    - Validate user preference recall
+    - Compare memory quality with AWS baseline
+
+Deliverable: Memory system stores and retrieves agent memory via Memory Bank
+
+---
+
+PHASE 4: AUTHENTICATION & DEPLOYMENT (Week 3)
+----------------------------------------------
+Goal: Migrate authentication and enable container deployment
+
+Tasks:
+4.1 Cloud Identity Platform Setup
+    - Create deployment/setup_identity_platform.sh
+      * Enable Identity Platform API
+      * Create Identity Platform tenant (sre-agent-tenant)
+      * Configure email/password authentication
+      * Set up OAuth providers if needed
+    - Run setup script, capture tenant ID
+
+4.2 Token Generation Implementation (REQUIRED)
+    - Create gcp_gateway/generate_token.py
+      * Implement Identity Platform token issuance
+      * Match AWS Cognito 24-hour token lifetime
+      * Implement token refresh logic
+      * Add error handling and logging
+    - Update authentication flow in agent initialization
+
+4.3 Container Registry Migration
+    - Update deployment/build_and_deploy.sh
+      * Replace ECR commands with Artifact Registry commands
+      * Format: REGION-docker.pkg.dev/PROJECT-ID/REPO-NAME/IMAGE:TAG
+      * Authenticate: gcloud auth configure-docker REGION-docker.pkg.dev
+      * Build and push Docker image
+
+4.4 Vertex AI Deployment Script
+    - Create deployment/deploy_to_vertex_ai.py
+      * Import google.cloud.aiplatform
+      * Implement deploy_agent_to_vertex_ai()
+      * Use CustomContainerTrainingJob for agent runtime
+      * Configure environment variables (GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_REGION)
+      * Set machine type (n1-standard-4)
+    - Remove deployment/deploy_agent_runtime.py (AWS-specific)
+
+4.5 Testing Phase 4
+    - Test Cloud Identity authentication
+    - Test token generation and refresh
+    - Test Docker build and push to Artifact Registry
+    - Test agent deployment to Vertex AI
+    - Verify agent runtime starts successfully
+    - Test end-to-end authentication flow
+
+Deliverable: Fully deployable SRE Agent system on GCP infrastructure
+
+---
+
+PHASE 5: END-TO-END TESTING & VALIDATION (Week 4)
+--------------------------------------------------
+Goal: Comprehensive testing and production readiness
+
+Tasks:
+5.1 Functional Testing
+    - Test all 4 specialist agents independently
+    - Test multi-agent investigation flows
+      * Scenario 1: Pod failure investigation (K8s + Logs agents)
+      * Scenario 2: Performance degradation (Metrics + Runbooks agents)
+      * Scenario 3: Complex incident (all 4 agents)
+    - Validate investigation report quality
+    - Compare with AWS baseline for feature parity
+
+5.2 Performance Testing
+    - Measure response latency for typical investigations
+    - Compare with AWS baseline (target: within 10% difference)
+    - Test concurrent investigation handling
+    - Monitor LLM API response times
+    - Profile memory query performance
+
+5.3 Memory & State Testing
+    - Test user preference persistence across sessions
+    - Test infrastructure knowledge recall
+    - Test investigation history retrieval
+    - Validate memory search accuracy
+    - Test memory TTL expiration
+
+5.4 Error Handling & Resilience
+    - Test authentication failures
+    - Test LLM API errors (rate limits, timeouts)
+    - Test MCP tool failures
+    - Test memory system failures
+    - Verify fallback behaviors and error messages
+
+5.5 Observability Setup
+    - Configure Cloud Logging for agent logs
+    - Set up log-based metrics
+    - Create monitoring dashboard (optional for MVP)
+    - Test log aggregation and searching
+
+5.6 Documentation Updates
+    - Update README.md with GCP instructions
+    - Update docs/system-components.md with GCP architecture
+    - Update deployment-guide.md with GCP procedures
+    - Create GCP troubleshooting guide
+    - Document rollback procedures
+
+5.7 Acceptance Testing
+    - Run through all example use cases from docs/example-use-cases.md
+    - Validate against success criteria
+    - Stakeholder demo and feedback
+    - Sign-off for production deployment
+
+Deliverable: Production-ready SRE Agent system on GCP, validated and documented
+
+---
+
+FUTURE ENHANCEMENTS (Post-MVP)
+-------------------------------
+Phase 6: Optimization & Polish
+- Advanced Memory Bank features (episodic + semantic memory)
+- Comprehensive observability (Cloud Monitoring dashboards, alerts)
+- Performance optimization (reduce latency, improve throughput)
+- Cost optimization (batch predictions, prompt caching)
+- Multi-region deployment
+
+Phase 7: GCP-Native Features
+- Agent Garden integration (pre-built agents)
+- Gemini model integration (Google's native LLM)
+- Agent2Agent protocol usage
+- Pure ADK rewrite (if desired, eliminate LangGraph dependency)
+- Advanced IAM policies (fine-grained permissions)
+
+Phase 8: Advanced Features
+- Real-time investigation streaming
+- Investigation replay and debugging
+- Advanced memory analytics
+- Custom agent creation UI
+- Multi-tenant support
+
+========================================
+LOGICAL DEPENDENCY CHAIN
+========================================
+
+FOUNDATION FIRST (Must Build Before Anything Else)
+---------------------------------------------------
+1. GCP Project Setup
+   - WHY FIRST: All services require project ID, APIs, service accounts
+   - Blocks: Everything else
+   - Atomic: Complete GCP setup before proceeding
+
+2. Dependency Migration
+   - WHY NEXT: Code won't run without correct libraries
+   - Depends on: GCP project (for testing imports)
+   - Blocks: LLM provider, gateway, memory
+   - Atomic: Update all dependencies in pyproject.toml at once
+
+3. Configuration Updates
+   - WHY NEXT: All components need configuration to initialize
+   - Depends on: Dependencies installed
+   - Blocks: LLM provider, gateway
+   - Atomic: Update .env.example and constants.py together
+
+INCREMENTAL VERTICAL SLICES (Build End-to-End, Then Expand)
+------------------------------------------------------------
+
+Slice 1: BASIC LLM INVOCATION (Can Test Immediately)
+- LLM Provider Integration (sre_agent/llm_utils.py, cli.py)
+- WHY: Simplest end-to-end test, no external dependencies
+- Depends on: Foundation complete
+- Delivers: CLI command that calls Vertex AI Claude model
+- Test: `sre-agent --provider vertex-ai --prompt "hello"`
+- Builds toward: Full agent system (needs LLM first)
+
+Slice 2: SINGLE AGENT WITH ONE MCP TOOL (Visible Functionality)
+- ADK MCP Setup (gcp_gateway/adk_mcp_setup.py) - VERIFY APIs FIRST
+- LangGraph Integration (sre_agent/graph_builder.py)
+- Backend Server Connection (K8s agent only)
+- WHY: First real agent capability, validates MCP integration
+- Depends on: LLM provider working
+- Delivers: K8s agent can query pods via MCP tool
+- Test: `sre-agent --prompt "list pods in default namespace"`
+- Builds toward: Multi-agent coordination
+
+Slice 3: MULTI-AGENT COORDINATION (Core Value Delivered)
+- All 4 Agents + MCP Tools (K8s, Logs, Metrics, Runbooks)
+- LangGraph State Graph (preserved from AWS)
+- WHY: Delivers core SRE investigation capability
+- Depends on: Single agent working
+- Delivers: Full investigation flow with agent delegation
+- Test: `sre-agent --prompt "investigate pod failures in prod"`
+- Builds toward: Memory-enhanced investigations
+
+Slice 4: BASIC MEMORY (Enhanced User Experience)
+- Memory Bank Client (sre_agent/memory/vertex_memory_client.py)
+- Memory Integration (save and retrieve)
+- WHY: Enables personalization and historical context
+- Depends on: Multi-agent coordination working
+- Delivers: Agent remembers user preferences and past investigations
+- Test: Run two investigations, verify second uses memory from first
+- Builds toward: Full memory-enhanced system
+
+Slice 5: AUTHENTICATION (Production Requirement)
+- Cloud Identity Platform Setup (deployment/setup_identity_platform.sh)
+- Token Generation (gcp_gateway/generate_token.py)
+- WHY: Required for production deployment, user management
+- Depends on: Core functionality working (can test locally without auth)
+- Delivers: User authentication and access control
+- Test: Authenticate user, generate token, use token to invoke agent
+- Builds toward: Deployable system
+
+Slice 6: DEPLOYMENT (Production-Ready)
+- Container Registry (deployment/build_and_deploy.sh)
+- Vertex AI Deployment (deployment/deploy_to_vertex_ai.py)
+- WHY: Enables production deployment
+- Depends on: Authentication working
+- Delivers: Fully deployable SRE Agent system
+- Test: Deploy to Vertex AI, invoke via deployed endpoint
+- Completes: MVP
+
+INCREMENTAL DELIVERY MILESTONES
+--------------------------------
+Milestone 1: "Hello GCP" - LLM invocation works (Day 5)
+Milestone 2: "Single Tool" - K8s agent queries pods (Day 7)
+Milestone 3: "Full Investigation" - All agents coordinate (Day 10)
+Milestone 4: "Memory Enabled" - Agent remembers context (Day 15)
+Milestone 5: "Authenticated" - Users can authenticate (Day 17)
+Milestone 6: "Deployed" - Agent running on Vertex AI (Day 20)
+Milestone 7: "Production Ready" - All testing complete (Day 25)
+
+WHY THIS ORDER?
+---------------
+1. De-risks early: LLM provider is biggest dependency, validate first
+2. Visible progress: Each slice delivers testable functionality
+3. Atomic scope: Each slice can be completed in 2-3 days
+4. Parallel work possible: After Slice 1, authentication can be prepared in parallel
+5. Rollback points: Each slice is a stable state to roll back to
+6. User value: Core investigation capability (Slice 3) delivered mid-project
+7. Production last: Don't deploy until core functionality validated
+
+WHAT CAN BE BUILT IN PARALLEL?
+-------------------------------
+After Foundation Complete:
+- LLM Provider Integration (Slice 1) + Authentication Setup (Slice 5) (different team members)
+- ADK MCP Setup (Slice 2) + Container Registry Setup (Slice 6) (backend vs DevOps)
+- Memory Client Implementation (Slice 4) + Deployment Scripts (Slice 6) (different concerns)
+
+But MUST complete in dependency order for integration:
+LLM → Single Agent → Multi-Agent → Memory → Auth → Deploy
+
+========================================
+RISKS AND MITIGATIONS
+========================================
+
+TECHNICAL RISKS
+---------------
+
+Risk 1: Memory Bank Preview Status (HIGH IMPACT)
+Problem: Memory Bank is in Public Preview (launched July 2025), not production-ready
+Impact: Potential instability, pricing uncertainty, breaking changes
+Mitigation:
+  - Option A: Use Memory Bank with Firestore fallback for critical data
+  - Option B: Use Vector Search + Firestore only (GA services)
+  - Option C: Defer Memory Bank migration until GA announcement
+  - Recommendation: Option A (Memory Bank + fallback), monitor GA timeline
+  - Acceptance Criteria: Memory system functional, data not lost on Memory Bank failures
+
+Risk 2: Memory Bank Pricing Unknown (MEDIUM IMPACT)
+Problem: Memory Bank pricing not announced (Preview service)
+Impact: Cost projections may be inaccurate, could exceed AWS costs significantly
+Mitigation:
+  - Track usage in staging environment before production
+  - Set up billing alerts for unexpected costs
+  - Prepare to switch to Vector Search + Firestore if costs >50% higher than AWS
+  - Document cost comparison in monthly reviews
+  - Recommendation: Monitor costs closely during Phase 3 testing
+
+Risk 3: ADK MCP API Changes (MEDIUM IMPACT)
+Problem: ADK MCP integration code in docs is conceptual, based on documentation research
+Impact: Implementation may fail if actual SDK APIs differ from documented patterns
+Mitigation:
+  - CRITICAL: Verify APIs against official ADK documentation before implementation
+  - Review ADK samples repository for working MCP examples
+  - Allocate 1 week buffer for API verification and corrections (already in timeline)
+  - Test MCP connectivity with minimal example before full integration
+  - Fallback: Build custom FastAPI gateway if ADK MCP inadequate (adds 1-2 weeks)
+
+Risk 4: Performance Degradation (MEDIUM IMPACT)
+Problem: GCP services may have different latency characteristics than AWS
+Impact: User experience degradation if investigations take >10% longer
+Mitigation:
+  - Baseline AWS performance metrics before migration
+  - Load test each phase on GCP infrastructure
+  - Optimize LLM API calls (batch requests, prompt caching)
+  - Use regional co-location (Vertex AI + backend servers in same region)
+  - Acceptance Criteria: Latency within 10% of AWS baseline
+
+Risk 5: boto3 Not Compatible with GCS (LOW IMPACT, ALREADY KNOWN)
+Problem: boto3 does NOT work with GCS despite S3 compatibility claims
+Impact: S3 client code must be rewritten
+Mitigation:
+  - Already documented in implementation plan
+  - Use google-cloud-storage SDK (mature, well-documented)
+  - Code changes localized (~50-100 lines)
+  - Test storage operations thoroughly in Phase 4
+
+Risk 6: HTTPS Requirement for Agent Engine (LOW IMPACT)
+Problem: Agent Engine requires HTTPS endpoints for MCP servers
+Impact: Local development and testing more complex
+Mitigation:
+  - Use localhost for development (HTTP acceptable)
+  - Add nginx/Traefik TLS termination for production
+  - Use Let's Encrypt for free TLS certificates
+  - Document HTTPS setup in deployment guide
+
+Risk 7: LangGraph Compatibility with ADK (LOW IMPACT)
+Problem: Hybrid approach (LangGraph + ADK) may have integration issues
+Impact: State passing or tool invocation failures
+Mitigation:
+  - Test integration early (Phase 2, Slice 2)
+  - Use ADK only for MCP tool layer, preserve LangGraph state graph
+  - Fallback: Pure ADK rewrite if integration problematic (adds 2-3 weeks)
+  - Community validation: Pattern documented in ADK examples
+
+Risk 8: GCP API Rate Limits (LOW IMPACT)
+Problem: Vertex AI or Memory Bank may have lower rate limits than AWS
+Impact: Investigation failures during high load
+Mitigation:
+  - Review GCP quotas during project setup
+  - Request quota increases proactively
+  - Implement exponential backoff for API calls
+  - Set up monitoring alerts for quota approaching limits
+
+PROCESS RISKS
+--------------
+
+Risk 9: Timeline Overrun (MEDIUM IMPACT)
+Problem: Migration takes longer than 3-5 weeks (includes 1 week buffer)
+Impact: Delayed value delivery, increased costs
+Mitigation:
+  - Phased approach with rollback points
+  - Weekly progress reviews against milestones
+  - Adjust scope (defer Memory Bank, use direct Anthropic API as fallback)
+  - Parallel work where possible (see Logical Dependency Chain)
+
+Risk 10: Knowledge Gaps (MEDIUM IMPACT)
+Problem: Team unfamiliar with GCP services, ADK, Memory Bank
+Impact: Implementation delays, incorrect patterns
+Mitigation:
+  - Allocate time for GCP training and documentation review
+  - Use official ADK samples as reference
+  - Engage GCP support for complex questions
+  - Pair programming for critical components (ADK MCP, Memory Bank)
+
+Risk 11: Insufficient Testing (HIGH IMPACT)
+Problem: Migration deployed to production with undetected issues
+Impact: Production incidents, user trust loss, rollback required
+Mitigation:
+  - Comprehensive Phase 5 testing (functional, performance, resilience)
+  - Staging environment mirroring production
+  - Side-by-side AWS/GCP testing for comparison
+  - Gradual rollout (10% → 50% → 100% of users)
+  - Rollback plan documented and tested
+
+Risk 12: Data Loss During Memory Migration (HIGH IMPACT)
+Problem: Memory data lost or corrupted during migration to Memory Bank
+Impact: Loss of user preferences, infrastructure knowledge, investigation history
+Mitigation:
+  - Export ALL Bedrock Memory data before migration
+  - Validate data integrity after import
+  - Keep AWS Bedrock Memory active during parallel testing
+  - Incremental migration (test users first)
+  - Acceptance Criteria: Zero data loss, 100% migration validation
+
+BUSINESS RISKS
+--------------
+
+Risk 13: Cost Overrun (MEDIUM IMPACT)
+Problem: GCP costs exceed AWS costs, eliminating projected savings
+Impact: Budget overrun, reduced ROI
+Mitigation:
+  - Track costs weekly during migration
+  - Compare line items: LLM, Memory, Storage, Compute
+  - Optimize aggressively if costs exceed AWS (batch predictions, prompt caching)
+  - If Memory Bank pricing >50% higher, switch to Vector Search + Firestore
+  - Acceptance Criteria: Total cost within 15% of AWS baseline
+
+Risk 14: Migration Abandonment (LOW IMPACT)
+Problem: Migration paused or cancelled mid-project
+Impact: Wasted effort, hybrid state, technical debt
+Mitigation:
+  - Phased approach ensures each phase delivers value
+  - Rollback plan to AWS documented
+  - Keep AWS environment operational during migration
+  - Decision checkpoints: After Phase 2 (core functionality), Phase 4 (deployment)
+
+Risk 15: Feature Parity Not Achieved (MEDIUM IMPACT)
+Problem: GCP implementation lacks critical AWS features
+Impact: User dissatisfaction, rollback required
+Mitigation:
+  - Comprehensive feature comparison during Phase 5
+  - User acceptance testing before production
+  - Document any intentional differences
+  - Acceptance Criteria: All 4 agents operational, investigation quality identical
+
+RISK MITIGATION SUMMARY
+------------------------
+High Priority Mitigations:
+1. Memory Bank fallback strategy (Firestore backup)
+2. ADK API verification (1 week allocated)
+3. Comprehensive testing (Phase 5 dedicated to this)
+4. Data migration validation (zero data loss)
+
+Medium Priority Mitigations:
+5. Performance baseline and monitoring
+6. Cost tracking and optimization
+7. Timeline buffers and phased approach
+
+Low Priority Mitigations:
+8. HTTPS setup documentation
+9. Rate limit monitoring
+10. boto3 migration (already known and scoped)
+
+========================================
+APPENDIX
+========================================
+
+A. KEY RESEARCH FINDINGS
+------------------------
+
+Finding 1: ADK Eliminates Gateway Complexity
+- AWS AgentCore Gateway required custom MCP implementation
+- GCP ADK provides native MCP support out-of-the-box
+- Reduces migration effort from 6-8 weeks to 3-5 weeks
+- Code reduction: ~500 lines of gateway code eliminated
+
+Finding 2: LangGraph Preservation Strategy
+- Hybrid approach (LangGraph + ADK) fastest migration path
+- 90% of codebase preserved (orchestration logic unchanged)
+- Can refactor to pure ADK later if desired (optional Phase 7)
+- Best of both worlds: proven patterns + native GCP features
+
+Finding 3: Memory Bank Preview Status Confirmed
+- Public Preview launched July 2025
+- Not production-ready according to GCP guidelines
+- Pricing TBD (not announced as of October 2025)
+- Mitigation: Use with Firestore fallback or defer to GA
+
+Finding 4: Claude Model Availability on Vertex AI
+- Claude 3.7 Sonnet: GA since March 2025
+- Claude Sonnet 4: Available October 2025 (improved coding/reasoning)
+- Pricing: Same as AWS (~$3/million tokens)
+- Features: Citations (GA), Batch predictions (Preview), Prompt caching (Preview)
+
+Finding 5: Backend Server Compatibility
+- Existing FastAPI MCP servers are cloud-agnostic
+- NO CODE CHANGES required to backend/
+- ADK connects via HTTP/HTTPS to existing endpoints
+- HTTPS required for production (TLS termination needed)
+
+Finding 6: boto3 GCS Incompatibility
+- boto3 does NOT work with GCS despite S3 compatibility claims
+- Must use google-cloud-storage SDK
+- Code impact: ~50-100 lines
+- Migration effort: Low (1 day)
+
+Finding 7: Cost Comparison
+- LLM: Same (~$3/million tokens)
+- Storage: 13% cheaper (GCS vs S3)
+- Compute: Similar
+- Memory: Unknown (Preview pricing TBD)
+- Net: 5-10% savings IF Memory Bank pricing reasonable
+
+Finding 8: Cloud Identity Platform Superior to Cognito
+- Ease of administration: 9.7/10 vs Cognito 8.7/10
+- Support quality: 8.8/10 vs Cognito 7.5/10
+- Pricing: Similar (free tier 50k MAU)
+- Feature parity: OAuth2/OIDC, user pools, token management
+
+B. AWS → GCP SERVICE MAPPING
+-----------------------------
+
+| AWS Service | GCP Equivalent | Status | Migration Complexity | Timeline |
+|-------------|----------------|--------|---------------------|----------|
+| Bedrock (Claude LLM) | Vertex AI Model Garden | GA | Low | 1-2 days |
+| Bedrock AgentCore | ADK + Agent Engine | GA | Medium | 1-2 weeks |
+| Bedrock Memory | Memory Bank + Vector Search | Preview | Medium | 3-5 days |
+| Cognito | Cloud Identity Platform | GA | Low | 2-3 days |
+| S3 | Cloud Storage (GCS) | GA | Low | 1 day |
+| ECR | Artifact Registry | GA | Low | 1 day |
+| IAM | Cloud IAM | GA | Low | 2-3 days |
+| boto3/botocore | google-cloud-* | GA | Low | 2-3 days |
+
+Total: 3-5 weeks (includes 1 week for ADK API verification and corrections)
+
+C. FILE CHANGE MANIFEST
+------------------------
+
+FILES TO MODIFY (8 files, ~200 lines changed)
+1. pyproject.toml - Replace AWS dependencies with GCP dependencies
+2. sre_agent/.env.example - Update environment variables (GCP project, region)
+3. sre_agent/constants.py - Rename AWSConfig to GCPConfig, add Vertex AI configs
+4. sre_agent/llm_utils.py - Add Vertex AI LLM support, error messages
+5. sre_agent/cli.py - Update provider options (anthropic, vertex-ai)
+6. sre_agent/graph_builder.py - Update MCP tool loading to use ADK
+7. sre_agent/memory/client.py - Update imports to use Vertex memory client
+8. deployment/build_and_deploy.sh - Switch to Artifact Registry
+
+FILES TO CREATE (5 files, ~500 lines)
+1. gcp_gateway/adk_mcp_setup.py - ADK MCP integration (~100 lines) - VERIFY APIs FIRST
+2. sre_agent/memory/vertex_memory_client.py - Memory Bank client (~200 lines)
+3. deployment/deploy_to_vertex_ai.py - Vertex AI deployment (~100 lines)
+4. deployment/setup_identity_platform.sh - Cloud Identity setup (~50 lines)
+5. gcp_gateway/config.yaml - Gateway configuration (~50 lines)
+
+FILES TO CREATE (MISSING, REQUIRED)
+6. gcp_gateway/generate_token.py - Token generation for Cloud Identity Platform (REQUIRED)
+
+FILES TO REMOVE (4 files)
+1. deployment/deploy_agent_runtime.py - AWS AgentCore deployment
+2. deployment/setup_cognito.sh - AWS Cognito setup
+3. gateway/create_gateway.sh - AWS gateway creation
+4. gateway/create_credentials_provider.py - AWS credentials
+
+FILES UNCHANGED (Backend Servers - Cloud-Agnostic)
+- backend/k8s_server.py
+- backend/logs_server.py
+- backend/metrics_server.py
+- backend/runbooks_server.py
+
+D. DEPENDENCY CHANGES
+---------------------
+
+REMOVE (AWS-Specific):
+- langchain-aws>=0.2.29
+- boto3==1.39.7
+- botocore==1.39.7
+- awscli==1.41.7
+- bedrock-agentcore>=0.1.1
+- aws-opentelemetry-distro~=0.10.1
+
+ADD (GCP-Specific):
+- google-cloud-aiplatform>=1.68.0
+- langchain-google-vertexai>=2.0.0
+- google-cloud-storage>=2.18.0
+- google-cloud-identity>=1.0.0
+- google-cloud-artifact-registry>=1.11.0
+- google-cloud-logging>=3.11.0
+- opentelemetry-sdk>=1.25.0
+- opentelemetry-exporter-gcp-trace>=1.6.0
+
+KEEP (Cloud-Agnostic):
+- langgraph>=0.5.4
+- langchain-anthropic>=0.3.17
+- anthropic>=0.57.1
+- All other existing dependencies
+
+E. ENVIRONMENT VARIABLES
+------------------------
+
+REMOVE (AWS):
+- AWS_PROFILE
+- AWS_DEFAULT_REGION
+- GATEWAY_ACCESS_TOKEN
+- LLM_PROVIDER=bedrock
+
+ADD (GCP):
+- GOOGLE_CLOUD_PROJECT=your-gcp-project-id
+- GOOGLE_CLOUD_REGION=us-central1
+- GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account-key.json (optional)
+- AGENT_ENGINE_ID=your-agent-engine-id
+- LLM_PROVIDER=vertex-ai
+
+KEEP (Unchanged):
+- ANTHROPIC_API_KEY=your_anthropic_api_key_here
+- USER_ID=Alice
+- SESSION_ID=session-12345 (optional)
+- DEBUG=true (optional)
+- LOG_LEVEL=INFO (optional)
+
+F. GCP PROJECT SETUP CHECKLIST
+-------------------------------
+
+Project Configuration:
+- [ ] GCP project created with unique project ID
+- [ ] Billing enabled on project
+- [ ] Project owner or editor access confirmed
+
+APIs to Enable:
+- [ ] Vertex AI API (aiplatform.googleapis.com)
+- [ ] Cloud Storage API (storage.googleapis.com)
+- [ ] Identity Platform API (identitytoolkit.googleapis.com)
+- [ ] Artifact Registry API (artifactregistry.googleapis.com)
+- [ ] Cloud Logging API (logging.googleapis.com)
+
+Service Account:
+- [ ] Service account created (sre-agent-service-account)
+- [ ] Role: aiplatform.admin
+- [ ] Role: storage.admin
+- [ ] Role: artifactregistry.admin
+- [ ] Role: identityplatform.admin
+- [ ] Role: logging.admin
+- [ ] JSON key downloaded (optional, can use ADC)
+
+Development Environment:
+- [ ] gcloud CLI installed (https://cloud.google.com/sdk/docs/install)
+- [ ] gcloud auth login completed
+- [ ] gcloud auth application-default login (for ADC)
+- [ ] gcloud config set project PROJECT_ID
+- [ ] Python 3.12+ environment
+- [ ] Docker installed
+- [ ] Git branch: gcp-adk checked out
+
+Compute Resources:
+- [ ] Artifact Registry repository created (sre-agent)
+- [ ] Agent runtime machine type selected (n1-standard-4)
+- [ ] Backend servers accessible (HTTPS endpoints)
+
+Network:
+- [ ] TLS certificates obtained (Let's Encrypt or GCP-managed)
+- [ ] Firewall rules configured (HTTPS inbound)
+- [ ] Backend servers in same region as Vertex AI (optional, for latency)
+
+G. SUCCESS CRITERIA
+-------------------
+
+Functional Requirements (MUST PASS):
+- [ ] All 4 specialist agents operational (K8s, Logs, Metrics, Runbooks)
+- [ ] Multi-agent coordination via LangGraph maintained
+- [ ] MCP tools accessible and responsive
+- [ ] Memory persistence across sessions
+- [ ] User authentication and authorization working
+- [ ] Investigation reports generated correctly
+- [ ] CLI commands identical to AWS version
+- [ ] Provider switching works (anthropic, vertex-ai)
+
+Non-Functional Requirements (MUST PASS):
+- [ ] Response latency within 10% of AWS baseline
+- [ ] No data loss during memory migration (100% validation)
+- [ ] Cost within 15% of AWS baseline (excluding Memory Bank uncertainty)
+- [ ] Observability maintained (logs searchable in Cloud Logging)
+- [ ] Error messages helpful and actionable
+- [ ] Documentation complete and accurate
+
+Performance Benchmarks:
+- Simple query (<5 tools): <10 seconds
+- Complex investigation (>10 tools): <30 seconds
+- Memory retrieval: <2 seconds
+- LLM API call: <5 seconds
+- Multi-agent coordination overhead: <20% of total time
+
+H. ROLLBACK PLAN
+----------------
+
+Rollback Triggers:
+- Critical functionality broken (investigation reports failing)
+- Performance degradation >20% from AWS baseline
+- Data loss detected in memory system
+- Cost overrun >50% from AWS baseline
+- Timeline slippage >4 weeks from plan
+
+Rollback Procedure:
+1. Notify stakeholders of rollback decision
+2. Switch LLM provider back to AWS: sre-agent --provider bedrock
+3. Revert codebase to main branch (AWS version)
+4. Restore Bedrock Memory from backup
+5. Re-enable AWS Cognito authentication
+6. Update DNS/endpoints to point to AWS infrastructure
+7. Validate AWS version operational
+8. Post-mortem: Document lessons learned
+
+Rollback Preparation:
+- Keep AWS infrastructure operational during migration (parallel environments)
+- Tag AWS codebase: aws-stable-baseline
+- Backup Bedrock Memory data weekly
+- Document rollback steps in runbook
+- Test rollback in staging environment
+
+Rollback Testing:
+- [ ] Rollback procedure documented
+- [ ] Rollback tested in staging
+- [ ] Rollback time estimated (<4 hours)
+- [ ] Data restoration validated
+
+I. COST COMPARISON DETAIL
+-------------------------
+
+AWS Current Costs (Monthly Estimate):
+- Bedrock Claude: $3/million tokens × 10M tokens = $30
+- AgentCore: $0.001/invocation × 10,000 invocations = $10
+- Bedrock Memory: $0.10/GB-month × 50GB = $5
+- Cognito: Free tier (50k MAU)
+- S3: $0.023/GB × 100GB = $2.30
+- ECR: $0.10/GB-month × 10GB = $1
+- Compute: $50 (estimated)
+Total: ~$98/month
+
+GCP Projected Costs (Monthly Estimate):
+- Vertex AI Claude: $3/million tokens × 10M tokens = $30 (SAME)
+- Agent Engine: Similar to AgentCore = $10 (ESTIMATED)
+- Memory Bank: UNKNOWN (Preview pricing TBD) = $5-$15? (GUESS)
+- Cloud Identity: Free tier (50k MAU) = $0
+- GCS: $0.020/GB × 100GB = $2.00 (13% CHEAPER)
+- Artifact Registry: $0.10/GB-month × 10GB = $1 (SAME)
+- Compute: $50 (estimated, similar)
+Total: ~$93-$103/month (depends on Memory Bank pricing)
+
+Cost Uncertainties:
+- Memory Bank pricing TBD (could be higher or lower than Bedrock Memory)
+- Agent Engine pricing (estimated similar to AgentCore, may differ)
+- Compute costs (depends on machine type, auto-scaling behavior)
+
+Cost Optimization Opportunities:
+- Batch predictions (50% LLM cost reduction) - Preview feature
+- Prompt caching (reduce redundant token processing) - Preview feature
+- GCS lifecycle policies (cheaper cold storage)
+- Spot instances for non-critical workloads
+- Reserved capacity discounts (if usage predictable)
+
+J. DOCUMENTATION RESOURCES
+--------------------------
+
+GCP Official Documentation:
+- Vertex AI ADK: https://google.github.io/adk-docs/
+- Memory Bank: https://cloud.google.com/vertex-ai/generative-ai/docs/agent-engine/memory-bank/overview
+- MCP with ADK: https://google.github.io/adk-docs/mcp/
+- Cloud Identity Platform: https://cloud.google.com/identity-platform/docs
+- Artifact Registry: https://cloud.google.com/artifact-registry/docs
+
+Sample Code Repositories:
+- ADK Samples: https://github.com/google/adk-samples
+- MCP Toolbox: https://github.com/GoogleCloudPlatform/mcp-toolbox
+- LangGraph + ADK Integration: https://developers.googleblog.com/en/agent-development-kit-easy-to-build-multi-agent-applications/
+
+Community Resources:
+- GCP Discord: Vertex AI channel
+- Stack Overflow: google-cloud-aiplatform tag
+- GitHub Issues: ADK repository
+
+Internal Documentation (To Be Updated):
+- README.md - Full setup and execution
+- docs/system-components.md - Architecture details
+- docs/memory-system.md - Personalization features
+- docs/deployment-guide.md - Production deployment
+- docs/example-use-cases.md - Investigation examples
+
+Migration Documentation (Existing):
+- docs/gcp_migration/01_GCP_MIGRATION_README.md - Navigation & quick start
+- docs/gcp_migration/02_GCP_MIGRATION_SUMMARY.md - Executive decision-making
+- docs/gcp_migration/03_GCP_MIGRATION_ANALYSIS.md - Technical deep-dive
+- docs/gcp_migration/04_GCP_MIGRATION_IMPLEMENTATION_PLAN.md - Code-level guide
+
+K. CRITICAL WARNINGS & DISCLAIMERS
+----------------------------------
+
+WARNING 1: ADK MCP API VERIFICATION REQUIRED
+The ADK MCP integration code provided in the implementation plan is CONCEPTUAL based on documentation research conducted in October 2025. Before implementing:
+
+MUST VERIFY:
+- Official ADK documentation: https://google.github.io/adk-docs/mcp/
+- ADK samples repository: https://github.com/google/adk-samples
+- Actual SDK API patterns (may have changed since document creation)
+
+DO NOT BLINDLY IMPLEMENT:
+- gcp_gateway/adk_mcp_setup.py code is a PLACEHOLDER
+- API patterns may differ from documented examples
+- Test MCP connectivity with minimal example first
+- Allocate 1 week for API verification and corrections (already in timeline)
+
+WARNING 2: Memory Bank Public Preview Status
+Memory Bank launched July 2025 in Public Preview. According to GCP guidelines:
+- Public Preview = NOT production-ready
+- Breaking changes possible without notice
+- No SLA guarantees
+- Pricing not yet announced
+
+RECOMMENDATION:
+- Use Memory Bank with Firestore fallback for critical data
+- OR defer Memory Bank migration until GA announcement
+- Do NOT rely solely on Memory Bank for production workloads
+
+WARNING 3: boto3 Does NOT Work with GCS
+Despite GCS S3 compatibility claims, boto3 does NOT work directly with GCS. Must use google-cloud-storage SDK. Do not assume boto3 code will "just work" - rewrite required.
+
+WARNING 4: HTTPS Required for Agent Engine
+Agent Engine requires HTTPS endpoints for MCP server integration. HTTP localhost acceptable for development, but production requires TLS certificates. Plan for nginx/Traefik setup.
+
+WARNING 5: Token Generation Implementation Missing
+Current AWS implementation uses gateway/generate_token.py for 24-hour Cognito tokens. GCP equivalent (gcp_gateway/generate_token.py) MUST BE CREATED. This is not optional - authentication will not work without it.
+
+WARNING 6: Cost Projections Uncertain
+Cost estimate excludes Memory Bank pricing (TBD). If Memory Bank costs exceed Bedrock Memory by >50%, overall savings may be reduced or negative. Monitor costs closely during migration.
+
+L. GLOSSARY
+-----------
+
+ADK: Agent Development Kit - Google's open-source framework for multi-agent systems
+AgentCore: Amazon Bedrock's multi-agent orchestration service
+Artifact Registry: GCP's multi-format container and package registry
+Cloud Identity Platform: GCP's authentication service (equivalent to AWS Cognito)
+Bedrock Memory: AWS's managed memory service for AI agents
+Memory Bank: GCP's managed memory service for AI agents (Public Preview)
+MCP: Model Context Protocol - Standard for LLM tool integration
+LangGraph: LangChain's framework for building multi-agent systems
+Vertex AI: GCP's unified AI platform (LLMs, ML models, deployment)
+Vector Search: GCP's similarity search service (managed vector database)
+Firestore: GCP's NoSQL document database
+GCS: Google Cloud Storage (equivalent to AWS S3)
+ECR: Amazon Elastic Container Registry
+IAM: Identity and Access Management (both AWS and GCP)
+ADC: Application Default Credentials (GCP authentication pattern)
+GA: Generally Available (production-ready)
+Preview: Public Preview (not production-ready, no SLA)
+
+========================================
+END OF PRD
+========================================
+
+This PRD is the definitive Source of Truth for the SRE Agent GCP migration project. All implementation work should reference this document. Any deviations, risks, or issues discovered during implementation should be documented here via updates to this PRD.
+
+Version History:
+- v1.0 (2025-10-31): Initial PRD created from migration research documents
+
+Next Review: After Phase 2 completion (gateway migration)
