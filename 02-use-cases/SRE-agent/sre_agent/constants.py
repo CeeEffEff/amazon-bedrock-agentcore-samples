@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import logging
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -29,6 +30,12 @@ class ModelConfig(BaseModel):
         description="Default Amazon Bedrock Claude model ID",
     )
 
+    # GCP Vertex AI model IDs
+    vertex_ai_model_id: str = Field(
+        default="claude-3-7-sonnet@20250318",
+        description="Default GCP Vertex AI Claude model ID",
+    )
+
     # Model parameters
     default_temperature: float = Field(
         default=0.1,
@@ -52,19 +59,36 @@ class ModelConfig(BaseModel):
     )
 
 
-class AWSConfig(BaseModel):
-    """AWS configuration constants."""
+class GCPConfig(BaseModel):
+    """GCP configuration constants."""
 
-    default_region: str = Field(default="us-east-1", description="Default AWS region")
+    default_location: str = Field(default="us-central1", description="Default GCP location")
 
-    bedrock_endpoint_url: str = Field(
-        default="https://bedrock-agentcore-control.us-east-1.amazonaws.com",
-        description="Amazon Bedrock AgentCore control endpoint URL",
+    vertex_ai_endpoint: str = Field(
+        default="https://aiplatform.googleapis.com",
+        description="GCP Vertex AI endpoint URL",
     )
 
-    credential_provider_endpoint_url: str = Field(
-        default="https://us-east-1.prod.agent-credential-provider.cognito.aws.dev",
-        description="AWS credential provider endpoint URL",
+    identity_platform_endpoint: str = Field(
+        default="https://identitytoolkit.googleapis.com",
+        description="GCP Identity Platform endpoint URL",
+    )
+
+    project_id: str = Field(default="", description="GCP Project ID")
+
+    vertex_ai_location: str = Field(
+        default="us-central1",
+        description="GCP Vertex AI location for model deployment",
+    )
+
+    memory_bank_endpoint: Optional[str] = Field(
+        default=None,
+        description="GCP Memory Bank endpoint URL (optional, Public Preview)",
+    )
+
+    artifact_registry_location: str = Field(
+        default="us-central1",
+        description="GCP Artifact Registry location for container images",
     )
 
 
@@ -288,8 +312,8 @@ class SREConstants:
         model_id = SREConstants.model.anthropic_model_id
         temperature = SREConstants.model.default_temperature
 
-        # Access AWS configuration
-        region = SREConstants.aws.default_region
+        # Access GCP configuration
+        location = SREConstants.gcp.default_location
 
         # Access timeout configuration
         timeout = SREConstants.timeouts.graph_execution_timeout_seconds
@@ -303,7 +327,7 @@ class SREConstants:
     """
 
     model: ModelConfig = ModelConfig()
-    aws: AWSConfig = AWSConfig()
+    gcp: GCPConfig = GCPConfig()
     timeouts: TimeoutConfig = TimeoutConfig()
     prompts: PromptConfig = PromptConfig()
     app: ApplicationConfig = ApplicationConfig()
@@ -315,7 +339,7 @@ class SREConstants:
         """Get model configuration for a specific provider.
 
         Args:
-            provider: LLM provider ("anthropic" or "bedrock")
+            provider: LLM provider ("anthropic", "bedrock", or "vertex-ai")
             **kwargs: Additional configuration overrides
 
         Returns:
@@ -330,7 +354,15 @@ class SREConstants:
         elif provider == "bedrock":
             return {
                 "model_id": kwargs.get("model_id", cls.model.bedrock_model_id),
-                "region_name": kwargs.get("region_name", cls.aws.default_region),
+                "region_name": kwargs.get("region_name", cls.gcp.default_location),
+                "max_tokens": kwargs.get("max_tokens", cls.model.default_max_tokens),
+                "temperature": kwargs.get("temperature", cls.model.default_temperature),
+            }
+        elif provider == "vertex-ai":
+            return {
+                "model_id": kwargs.get("model_id", cls.model.vertex_ai_model_id),
+                "location": kwargs.get("location", cls.gcp.vertex_ai_location),
+                "project_id": kwargs.get("project_id", cls.gcp.project_id),
                 "max_tokens": kwargs.get("max_tokens", cls.model.default_max_tokens),
                 "temperature": kwargs.get("temperature", cls.model.default_temperature),
             }
@@ -373,7 +405,7 @@ ANTHROPIC_MODEL_ID = constants.model.anthropic_model_id
 BEDROCK_MODEL_ID = constants.model.bedrock_model_id
 DEFAULT_TEMPERATURE = constants.model.default_temperature
 DEFAULT_MAX_TOKENS = constants.model.default_max_tokens
-DEFAULT_AWS_REGION = constants.aws.default_region
+DEFAULT_GCP_LOCATION = constants.gcp.default_location
 GRAPH_EXECUTION_TIMEOUT_SECONDS = constants.timeouts.graph_execution_timeout_seconds
 AGENT_MODEL_NAME = constants.app.agent_model_name
 DEFAULT_OUTPUT_DIR = constants.app.default_output_dir
