@@ -15,7 +15,7 @@ from .agent_state import AgentState
 from .constants import SREConstants
 from .llm_utils import create_llm_with_error_handling
 from .memory import create_conversation_memory_manager
-from .memory.client import SREMemoryClient
+from .memory.client import get_memory_client
 from .memory.config import _load_memory_config
 from .memory.hooks import MemoryHookProvider
 from .memory.tools import create_memory_tools
@@ -205,6 +205,7 @@ class SupervisorAgent:
         self,
         llm_provider: str = "bedrock",
         force_delete_memory: bool = False,
+        agent_engine_id: str = None,
         **llm_kwargs,
     ):
         self.llm_provider = llm_provider
@@ -216,11 +217,25 @@ class SupervisorAgent:
         self.memory_config = _load_memory_config()
         if self.memory_config.enabled:
             # Use region from llm_kwargs if provided for bedrock
-            memory_region = llm_kwargs.get("region_name", self.memory_config.region) if llm_provider == "bedrock" else self.memory_config.region
-            self.memory_client = SREMemoryClient(
+            memory_region = (
+                llm_kwargs.get("region_name", self.memory_config.region)
+                if llm_provider == "bedrock"
+                else self.memory_config.region
+            )
+
+            # Map llm_provider to memory provider (vertex-ai, bedrock, anthropic)
+            memory_provider = "vertex-ai"  # Default to vertex-ai
+            if llm_provider == "bedrock":
+                memory_provider = "bedrock"
+            elif llm_provider == "anthropic":
+                memory_provider = "anthropic"
+
+            self.memory_client = get_memory_client(
+                provider=memory_provider,
                 memory_name=self.memory_config.memory_name,
                 region=memory_region,
                 force_delete=force_delete_memory,
+                memory_bank_id=agent_engine_id,
             )
             self.memory_hooks = MemoryHookProvider(self.memory_client)
             self.conversation_manager = create_conversation_memory_manager(
@@ -612,6 +627,9 @@ User's query: {current_query}
                         "plan_pending_approval": True,
                         "plan_text": plan_text,
                     },
+                    "user_id": state.get("user_id"),
+                    "actor_id": state.get("user_id"),
+                    "session_id": state.get("session_id"),
                     # Preserve memory context in state
                     "memory_context": state.get("memory_context", {}),
                 }
@@ -631,6 +649,9 @@ User's query: {current_query}
                         "plan_text": plan_text,
                         "show_plan": True,
                     },
+                    "user_id": state.get("user_id"),
+                    "actor_id": state.get("user_id"),
+                    "session_id": state.get("session_id"),
                     # Preserve memory context in state
                     "memory_context": state.get("memory_context", {}),
                 }
@@ -654,6 +675,9 @@ User's query: {current_query}
                         "routing_reasoning": "Investigation plan completed. Presenting results.",
                         "plan_step": next_step,
                     },
+                    "user_id": state.get("user_id"),
+                    "actor_id": state.get("user_id"),
+                    "session_id": state.get("session_id"),
                     # Preserve memory context in state
                     "memory_context": state.get("memory_context", {}),
                 }
@@ -673,6 +697,9 @@ User's query: {current_query}
                         "routing_reasoning": f"Executing plan step {next_step + 1}: {step_description}",
                         "plan_step": next_step,
                     },
+                    "user_id": state.get("user_id"),
+                    "actor_id": state.get("user_id"),
+                    "session_id": state.get("session_id"),
                     # Preserve memory context in state
                     "memory_context": state.get("memory_context", {}),
                 }

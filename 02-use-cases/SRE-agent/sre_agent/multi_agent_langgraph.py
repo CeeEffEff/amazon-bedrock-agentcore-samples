@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from google.adk.auth.auth_credential import AuthCredential, AuthCredentialTypes
+from google.adk.tools.openapi_tool.openapi_spec_parser.openapi_toolset import OpenAPIToolset
 import yaml
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage
@@ -325,7 +327,9 @@ def _read_gateway_config() -> tuple[str, str]:
 
         # Handle case where 'gateway' key might be None
         gateway_config = config.get("gateway") or {}
-        gateway_uri = gateway_config.get("uri") if isinstance(gateway_config, dict) else None
+        gateway_uri = (
+            gateway_config.get("uri") if isinstance(gateway_config, dict) else None
+        )
         if not gateway_uri:
             raise ValueError(
                 "Gateway URI not found in agent_config.yaml under 'gateway.uri'"
@@ -367,13 +371,106 @@ def create_mcp_client() -> MultiServerMCPClient:
     return client
 
 
-async def create_multi_agent_system(
-    provider: str = "bedrock",
+
+def load_backend_toolset(
+    backend_name: str,
+    base_url: str,
+    spec_path: str,
+    domain: str = "localhost",
+) -> OpenAPIToolset:
+    """Load OpenAPI toolset for a backend server.
+
+    This function is shared between ADK and LangGraph implementations.
+
+    Args:
+        backend_name: Name of the backend (e.g., "kubernetes", "logs")
+        base_url: Base URL for the backend API
+        spec_path: Path to OpenAPI spec file (.yaml or .yaml.template)
+        domain: Domain to replace {{BACKEND_DOMAIN}} with
+
+    Returns:
+        OpenAPIToolset instance with all tools from the backend
+
+    Raises:
+        FileNotFoundError: If spec file not found
+        ValueError: If spec is invalid
+    """
+    import yaml
+
+    # Load OpenAPI spec
+    with open(spec_path, "r") as f:
+        spec_content = f.read()
+
+    # Replace template variables
+    spec_content = spec_content.replace("{{BACKEND_DOMAIN}}", domain)
+    spec_dict = yaml.safe_load(spec_content)
+
+    # Get API key
+    api_key = os.getenv("SRE_BACKEND_API_KEY", "demo-key-12345")
+
+    # Create AuthCredential object
+    auth_credential = AuthCredential(auth_type=AuthCredentialTypes.API_KEY, api_key=api_key)
+
+    # Create toolset
+    toolset = OpenAPIToolset(
+        spec_dict=spec_dict,
+        auth_credential=auth_credential,
+    )
+
+    logger.info(f"Loaded {backend_name} toolset from {spec_path}")
+    return toolset
+
+
+def load_all_tools() -> Dict[str, OpenAPIToolset]:
+    """Load all backend tools for SRE agents.
+
+    Returns:
+        Dictionary mapping backend names to OpenAPIToolsets
+    """
+    specs_dir = Path(__file__).parent.parent / "backend" / "openapi_specs"
+
+    backends = {
+        "kubernetes": {
+            "base_url": "http://localhost:8001",
+            "spec_path": specs_dir / "k8s_api.yaml.template",
+        },
+        "logs": {
+            "base_url": "http://localhost:8002",
+            "spec_path": specs_dir / "logs_api.yaml.template",
+        },
+        "metrics": {
+            "base_url": "http://localhost:8003",
+            "spec_path": specs_dir / "metrics_api.yaml.template",
+        },
+        "runbooks": {
+            "base_url": "http://localhost:8004",
+            "spec_path": specs_dir / "runbooks_api.yaml.template",
+        },
+    }
+
+    toolsets = {}
+    for name, config in backends.items():
+        try:
+            toolsets[name] = load_backend_toolset(
+                backend_name=name,
+                base_url=config["base_url"],
+                spec_path=str(config["spec_path"]),
+            )
+        except Exception as e:
+            logger.warning(f"Failed to load {name} tools: {e}")
+
+    return toolsets
+
+
+
+def create_multi_agent_system(
+    provider: str = "vertex-ai",
     checkpointer=None,
     force_delete_memory: bool = False,
     export_graph: bool = False,
     graph_output_path: str = "./docs/sre_agent_architecture.md",
     region_name: str = None,
+    memory_bank_id: str = None,
     **llm_kwargs,
 ):
     """Create multi-agent system with MCP tools."""
@@ -383,76 +480,21 @@ async def create_multi_agent_system(
     if provider == "anthropic" and not llm_kwargs.get("api_key"):
         llm_kwargs["api_key"] = _get_anthropic_api_key()
 
-    # Add region_name to llm_kwargs for bedrock provider
-    if provider == "bedrock" and region_name:
+    # Add region_name to llm_kwargs for vertex-ai provider
+    if provider == "vertex-ai" and region_name:
         llm_kwargs["region_name"] = region_name
-        logger.info(f"Using AWS region for Bedrock: {region_name}")
+        logger.info(f"Using GCP region for Vertex AI: {region_name}")
 
-    # Create MCP client and get tools with retry logic
+    # Load tools based on provider
     mcp_tools = []
-    max_retries = 3
-    retry_count = 0
 
-    while retry_count < max_retries:
-        try:
-            client = create_mcp_client()
-            # Add timeout for MCP tool loading to prevent hanging
-            all_mcp_tools = await asyncio.wait_for(
-                client.get_tools(),
-                timeout=SREConstants.timeouts.mcp_tools_timeout_seconds,
-            )
-
-            # Don't filter out x-amz-agentcore-search as it's a global tool
-            mcp_tools = all_mcp_tools
-
-            logger.info(f"Retrieved {len(mcp_tools)} tools from MCP")
-
-            # Print tool information (only in debug mode)
-            logger.info(f"MCP tools loaded: {len(mcp_tools)}")
-            if should_show_debug_traces():
-                print(f"\nMCP tools loaded: {len(mcp_tools)}")
-                for tool in mcp_tools:
-                    tool_name = getattr(tool, "name", "unknown")
-                    tool_desc = getattr(tool, "description", "No description")
-                    print(f"  - {tool_name}: {tool_desc[:80]}...")
-                    logger.info(f"  - {tool_name}: {tool_desc[:80]}...")
-
-            # Success - break out of retry loop
-            break
-
-        except asyncio.TimeoutError:
-            logger.warning("MCP tool loading timed out after 30 seconds")
-            mcp_tools = []
-            break  # Don't retry on timeout
-
-        except Exception as e:
-            retry_count += 1
-            error_msg = str(e)
-
-            # Check if it's a rate limiting error (429)
-            if "429" in error_msg or "Too Many Requests" in error_msg:
-                if retry_count < max_retries:
-                    # Exponential backoff with jitter
-                    base_delay = 2**retry_count  # 2, 4, 8 seconds
-                    jitter = random.uniform(0, 1)  # Add 0-1 second random jitter
-                    wait_time = base_delay + jitter
-
-                    logger.warning(
-                        f"Rate limited by MCP server (attempt {retry_count}/{max_retries}). "
-                        f"Waiting {wait_time:.1f} seconds before retry..."
-                    )
-                    await asyncio.sleep(wait_time)
-                    continue
-                else:
-                    logger.error(
-                        f"Failed to load MCP tools after {max_retries} retries: {e}"
-                    )
-                    mcp_tools = []
-            else:
-                # For other errors, don't retry
-                logger.warning(f"Failed to load MCP tools: {e}")
-                mcp_tools = []
-                break
+    # Use ADK for vertex-ai provider (no MCP client needed)
+    logger.info("Using ADK for vertex-ai provider - tools loaded per agent")
+    # Tools will be loaded per agent using get_tools_for_agent()
+    # For now, set mcp_tools to empty list as ADK tools are loaded differently
+    mcp_tools = []
+    all_toolsets = load_all_tools()
+    mcp_tools = list(all_toolsets.values())
 
     # Combine local tools with MCP tools
     local_tools = [get_current_time]
@@ -460,7 +502,7 @@ async def create_multi_agent_system(
     # Add memory tools if memory system is enabled
     memory_tools = []
     try:
-        from .memory.client import SREMemoryClient
+        from .memory.client import get_memory_client
         from .memory.config import _load_memory_config
         from .memory.tools import create_memory_tools
 
@@ -469,16 +511,20 @@ async def create_multi_agent_system(
             logger.debug("Adding memory tools to agent tool list")
             # Use the region from parameter if provided, otherwise use config default
             memory_region = region_name if region_name else memory_config.region
-            memory_client = SREMemoryClient(
+            memory_client = get_memory_client(
+                provider="vertex-ai",
                 memory_name=memory_config.memory_name,
                 region=memory_region,
                 force_delete=force_delete_memory,
+                memory_bank_id=memory_bank_id
             )
-            logger.info(f"Using AWS region for memory: {memory_region}")
+            logger.info(f"Using region for memory: {memory_region}")
             memory_tools = create_memory_tools(memory_client)
             logger.info(f"Added {len(memory_tools)} memory tools to agent tool list")
+            agent_engine_id = memory_client.client.memory_bank_id
         else:
             logger.info("Memory system disabled - no memory tools added")
+            agent_engine_id = None
     except Exception as e:
         logger.warning(f"Failed to add memory tools: {e}")
         memory_tools = []
@@ -577,10 +623,11 @@ async def create_multi_agent_system(
         force_delete_memory=force_delete_memory,
         export_graph=export_graph,
         graph_output_path=graph_output_path,
+        agent_engine_id=agent_engine_id,
         **llm_kwargs,
     )
 
-    return graph, all_tools
+    return graph, all_tools, agent_engine_id
 
 
 def _save_conversation_state(
@@ -656,7 +703,6 @@ async def _run_interactive_session(
 ):
     """Run an interactive multi-turn conversation session."""
     # Buffer to store last query and response for /savereport command
-    last_query = None
     last_response = None
     # Track the original query for report naming (resets after each /savereport)
     original_query = None
@@ -717,7 +763,6 @@ async def _run_interactive_session(
 
             elif user_input.lower() == "/clear":
                 messages = []
-                last_query = None
                 last_response = None
                 original_query = None
                 print("✨ Conversation history and report buffer cleared.")
@@ -759,7 +804,6 @@ async def _run_interactive_session(
                     if filepath:
                         print(f"📄 Investigation report saved to: {filepath}")
                         # Clear the buffer after saving and reset for next investigation
-                        last_query = None
                         last_response = None
                         original_query = None
                         # Generate new session ID for next conversation
@@ -1108,9 +1152,9 @@ async def main():
     )
     parser.add_argument(
         "--provider",
-        choices=["bedrock", "anthropic"],
-        default="bedrock",
-        help="Model provider to use (default: bedrock)",
+        choices=["anthropic", "vertex-ai"],
+        default="vertex-ai",
+        help="Model provider to use (default: vertex-ai for GCP Vertex AI)",
     )
     parser.add_argument(
         "--debug",
@@ -1180,7 +1224,9 @@ async def main():
             # Fallback to AWS_REGION environment variable
             aws_region = os.environ.get("AWS_REGION")
             if aws_region:
-                logger.info(f"Using AWS region from AWS_REGION environment variable: {aws_region}")
+                logger.info(
+                    f"Using AWS region from AWS_REGION environment variable: {aws_region}"
+                )
             else:
                 # Final fallback to us-east-1
                 aws_region = "us-east-1"
@@ -1248,7 +1294,7 @@ async def main():
                     print(str(e))
                     print("\n💡 Quick fix: Try running with the other provider:")
                     other_provider = (
-                        "anthropic" if args.provider == "bedrock" else "bedrock"
+                        "anthropic" if args.provider == "vertex-ai" else "vertex-ai"
                     )
                     print(
                         f'   sre-agent --provider {other_provider} --prompt "your query"'
@@ -1496,5 +1542,65 @@ async def main():
         raise
 
 
+
+class MultiStageLangGraphApp:
+    def __init__(self, project: str, location: str) -> None:
+        self.project_id = project
+        self.location = location
+
+    # The set_up method is used to define application initialization logic
+    def set_up(self) -> None:
+        try:
+            logger.info("Initializing SRE Agent system...")
+
+            # Get provider from environment variable with bedrock as default
+            provider = os.getenv("LLM_PROVIDER", "vertex-ai").lower()
+
+            # Validate provider
+            if provider not in ["anthropic", "bedrock", "vertex-ai"]:
+                logger.warning(f"Invalid provider '{provider}', defaulting to 'vertex-ai'")
+                provider = "vertex-ai"
+
+            logger.info(f"Environment LLM_PROVIDER: {os.getenv('LLM_PROVIDER', 'NOT_SET')}")
+            logger.info(f"Using LLM provider: {provider}")
+            logger.info(f"Calling create_multi_agent_system with provider: {provider}")
+
+            # Create multi-agent system using the same function as CLI
+            agent_graph, tools = create_multi_agent_system(provider)
+
+            logger.info(
+                f"SRE Agent system initialized successfully with {len(tools)} tools"
+            )
+            self.runnable = agent_graph
+
+        except Exception as e:
+            from .llm_utils import LLMAccessError, LLMAuthenticationError, LLMProviderError
+
+            if isinstance(e, (LLMAuthenticationError, LLMAccessError, LLMProviderError)):
+                logger.error(f"LLM Provider Error: {e}")
+                print(f"\n❌ {type(e).__name__}:")
+                print(str(e))
+                print("\n💡 Set LLM_PROVIDER environment variable to switch providers:")
+            else:
+                logger.error(f"Failed to initialize SRE Agent system: {e}")
+            raise
+
+    # The query method will be used to send inputs to the agent
+    def query(self, message: str):
+        """Query the application.
+
+        Args:
+            message: The user message.
+
+        Returns:
+            str: The LLM response.
+        """
+        chat_history = self.runnable.invoke(HumanMessage(message))
+
+        return chat_history[-1].content
+
+
+
 if __name__ == "__main__":
     asyncio.run(main())
+

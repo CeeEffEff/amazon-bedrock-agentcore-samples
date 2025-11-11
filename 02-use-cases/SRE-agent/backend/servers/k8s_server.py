@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -38,6 +39,11 @@ try:
         raise RuntimeError(
             "Cannot start server without valid API key from credential provider"
         )
+    # Log if running in local dev mode
+    if os.getenv("LOCAL_DEV_MODE", "").lower() in ("true", "1", "yes"):
+        logging.warning("🔓 Running in LOCAL_DEV_MODE - authentication uses hardcoded key")
+    else:
+        logging.info("🔒 Running with AWS credential provider authentication")
 except Exception as e:
     logging.error(f"Error retrieving API key: {e}")
     raise RuntimeError(f"Cannot start server: {e}") from e

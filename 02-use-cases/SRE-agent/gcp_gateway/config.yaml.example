@@ -1,0 +1,181 @@
+# GCP Gateway Configuration for ADK MCP Integration
+# ===================================================
+# This file configures the ADK MCP integration for the SRE Agent.
+#
+# Environment Variable Substitution:
+# - Use ${VAR_NAME} for required environment variables
+# - Use ${VAR_NAME:-default_value} for optional variables with defaults
+#
+# Copy this file to config.yaml and customize for your environment.
+
+# GCP Project Configuration
+gcp:
+  project_id: ${GOOGLE_CLOUD_PROJECT}
+  location: ${GCP_LOCATION:-us-central1}
+
+# Model Configuration
+model:
+  name: ${MODEL_NAME:-gemini-2.0-flash}
+  # Alternative models:
+  # - gemini-2.0-flash (fastest, recommended for development)
+  # - gemini-2.5-flash (more capable, good for production)
+  # - claude-sonnet-4 (when available via Vertex AI)
+
+# Backend Server Configuration
+backends:
+  kubernetes:
+    base_url: ${K8S_BACKEND_URL:-http://localhost:8001}
+    spec_path: backend/openapi_specs/k8s_api.yaml.template
+    enabled: true
+    timeout_ms: 30000
+    circuit_breaker:
+      failure_threshold: 5
+      recovery_timeout_seconds: 60
+
+  logs:
+    base_url: ${LOGS_BACKEND_URL:-http://localhost:8002}
+    spec_path: backend/openapi_specs/logs_api.yaml.template
+    enabled: true
+    timeout_ms: 30000
+    circuit_breaker:
+      failure_threshold: 5
+      recovery_timeout_seconds: 60
+
+  metrics:
+    base_url: ${METRICS_BACKEND_URL:-http://localhost:8003}
+    spec_path: backend/openapi_specs/metrics_api.yaml.template
+    enabled: true
+    timeout_ms: 30000
+    circuit_breaker:
+      failure_threshold: 5
+      recovery_timeout_seconds: 60
+
+  runbooks:
+    base_url: ${RUNBOOKS_BACKEND_URL:-http://localhost:8004}
+    spec_path: backend/openapi_specs/runbooks_api.yaml.template
+    enabled: true
+    timeout_ms: 30000
+    circuit_breaker:
+      failure_threshold: 5
+      recovery_timeout_seconds: 60
+
+# Authentication Configuration
+auth:
+  # API key for backend servers
+  api_key: ${SRE_BACKEND_API_KEY}
+
+  # GCP Service Account (for Vertex AI and other GCP services)
+  service_account_path: ${GOOGLE_APPLICATION_CREDENTIALS}
+
+# Logging Configuration
+logging:
+  level: ${LOG_LEVEL:-INFO}
+  format: json  # json or text
+  enable_cloud_logging: ${ENABLE_CLOUD_LOGGING:-false}
+
+  # Log to file (optional)
+  file:
+    enabled: false
+    path: logs/adk_mcp.log
+    max_bytes: 10485760  # 10 MB
+    backup_count: 5
+
+# Session Management
+session:
+  # Session timeout in seconds (default: 1 hour)
+  timeout_seconds: ${SESSION_TIMEOUT:-3600}
+
+  # Session storage (currently only in-memory supported)
+  storage_type: in_memory
+
+# Retry Configuration
+retry:
+  max_attempts: 3
+  initial_wait_seconds: 1
+  max_wait_seconds: 10
+  exponential_multiplier: 2
+
+# Agent Configuration
+agents:
+  coordinator:
+    model: ${MODEL_NAME:-gemini-2.0-flash}
+    instruction: |
+      You are the SRE Coordinator. When a user reports an issue:
+
+      1. Analyze the problem and determine which specialist agents to consult
+      2. Delegate to specialist agents:
+         - k8s_agent for Kubernetes issues (pod failures, deployments, resource usage)
+         - logs_agent for log analysis (error patterns, log queries)
+         - metrics_agent for performance data (latency, CPU, memory usage)
+         - runbooks_agent for remediation steps (troubleshooting guides, best practices)
+      3. Synthesize findings from all specialists
+      4. Provide actionable recommendations with clear next steps
+
+      Always explain your reasoning and show your work.
+      Be thorough but concise. Focus on root cause analysis.
+
+  k8s_agent:
+    model: ${MODEL_NAME:-gemini-2.0-flash}
+    instruction: |
+      You are a Kubernetes specialist. Use your tools to:
+      - Check pod status and health
+      - Identify failing pods and deployments
+      - Analyze resource usage (CPU, memory)
+      - Review deployment configurations
+      - Examine cluster events
+      - Check node health
+
+      Provide specific pod names, namespaces, and resource metrics.
+
+  logs_agent:
+    model: ${MODEL_NAME:-gemini-2.0-flash}
+    instruction: |
+      You are a Logs specialist. Use your tools to:
+      - Query application logs
+      - Filter logs by service, severity, and time range
+      - Identify error patterns and anomalies
+      - Extract relevant log entries
+      - Correlate logs with incidents
+
+      Provide specific error messages and timestamps.
+
+  metrics_agent:
+    model: ${MODEL_NAME:-gemini-2.0-flash}
+    instruction: |
+      You are a Metrics specialist. Use your tools to:
+      - Query performance metrics
+      - Analyze trends over time
+      - Identify anomalies and spikes
+      - Compare service performance
+      - Calculate SLIs and SLOs
+
+      Provide specific metric values and time ranges.
+
+  runbooks_agent:
+    model: ${MODEL_NAME:-gemini-2.0-flash}
+    instruction: |
+      You are a Runbooks specialist. Use your tools to:
+      - Search for relevant runbooks
+      - Retrieve remediation steps
+      - Find troubleshooting guides
+      - Access best practices
+      - Provide step-by-step instructions
+
+      Cite specific runbook sections and steps.
+
+# Feature Flags
+features:
+  enable_memory: false  # Memory Bank integration (preview)
+  enable_tracing: false  # OpenTelemetry tracing
+  enable_metrics: false  # Metrics collection
+
+# Performance Tuning
+performance:
+  # Maximum concurrent tool invocations
+  max_concurrent_tools: 10
+
+  # Request timeout (milliseconds)
+  request_timeout_ms: 30000
+
+  # Connection pool size
+  connection_pool_size: 20

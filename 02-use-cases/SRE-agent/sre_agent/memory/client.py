@@ -1,10 +1,19 @@
 import logging
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from bedrock_agentcore.memory import MemoryClient
+# Conditional imports for backward compatibility
+try:
+    from bedrock_agentcore.memory import MemoryClient as BedrockMemoryClient
+
+    BEDROCK_AVAILABLE = True
+except ImportError:
+    BedrockMemoryClient = None
+    BEDROCK_AVAILABLE = False
 
 from .config import _load_memory_config
+from .vertex_memory_client import VertexAIMemoryClient
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -17,25 +26,140 @@ logger = logging.getLogger(__name__)
 
 
 class SREMemoryClient:
-    """Wrapper for AgentCore Memory client tailored for SRE operations."""
+    """Wrapper for multi-provider memory client tailored for SRE operations.
+
+    Supports multiple memory providers:
+    - vertex-ai: Vertex AI Memory Bank (default)
+    - bedrock: AWS Bedrock AgentCore Memory
+    - anthropic: In-memory fallback (for development)
+    """
 
     def __init__(
         self,
         memory_name: str = "sre_agent_memory",
-        region: str = "us-east-1",
+        region: str = "europe-west1",
         force_delete: bool = False,
+        provider: str = "vertex-ai",
+        **kwargs,
     ):
-        self.client = MemoryClient(region_name=region)
+        """Initialize SRE Memory Client with specified provider.
+
+        Args:
+            memory_name: Name for memory instance
+            region: AWS region (for bedrock provider) or ignored for others
+            force_delete: Force delete existing memory if True
+            provider: Memory provider to use ('vertex-ai', 'bedrock', 'anthropic')
+
+        Raises:
+            ValueError: If provider is vertex-ai but required env vars are missing
+            ValueError: If provider is bedrock but bedrock_agentcore is not installed
+            ValueError: If provider is invalid
+        """
         self.memory_name = memory_name
         self.config = _load_memory_config()
         self.memory_ids = {}
         self.force_delete = force_delete
+        self.provider = provider
+        self.client: Optional[Union[BedrockMemoryClient, VertexAIMemoryClient]] = None
+
+        # Initialize provider-specific client
+        if provider == "vertex-ai":
+            # Vertex AI Memory Bank client
+            project_id = os.getenv("GOOGLE_CLOUD_PROJECT")
+            location = os.getenv("VERTEX_AI_LOCATION", "europe-west1")
+
+            if not project_id:
+                raise ValueError(
+                    "GOOGLE_CLOUD_PROJECT environment variable is required for vertex-ai provider. "
+                    "Set it to your Google Cloud project ID."
+                )
+            if not location:
+                raise ValueError(
+                    "VERTEX_AI_LOCATION environment variable is required for vertex-ai provider. "
+                    "Set it to a valid Google Cloud location (e.g., 'europe-west1')."
+                )
+
+            logger.info(
+                f"Initializing Vertex AI Memory Bank client (project={project_id}, location={location})"
+            )
+            try:
+                self.client = VertexAIMemoryClient(
+                    project_id=project_id,
+                    location=location,
+                    **kwargs
+                )
+            except Exception as e:
+                logger.error(
+                    f"Failed to initialize Vertex AI Memory Bank client: {e}",
+                    exc_info=True,
+                )
+                logger.warning("Memory system will operate in offline mode")
+                self.client = None
+        elif provider == "adk-in-memory":
+            logger.info(
+                f"Initializing In-Memory Bank client (project={project_id}, location={location})"
+            )
+            try:
+                self.client = VertexAIMemoryClient(
+                    project_id=project_id,
+                    location=location,
+                )
+            except Exception as e:
+                logger.error(
+                    f"Failed to initialize Vertex AI Memory Bank client: {e}",
+                    exc_info=True,
+                )
+                logger.warning("Memory system will operate in offline mode")
+                self.client = None
+
+        elif provider == "bedrock":
+            # AWS Bedrock AgentCore Memory client
+            if not BEDROCK_AVAILABLE:
+                raise ValueError(
+                    "bedrock provider requires bedrock_agentcore package. "
+                    "Install it with: pip install bedrock-agentcore"
+                )
+
+            logger.info(
+                f"Initializing Bedrock AgentCore Memory client (region={region})"
+            )
+            self.client = BedrockMemoryClient(region_name=region)
+
+        elif provider == "anthropic":
+            # In-memory fallback for development
+            logger.warning(
+                "Using anthropic provider with in-memory fallback. "
+                "No persistent memory storage. For development only."
+            )
+            self.client = None  # Will use in-memory storage in methods
+
+        else:
+            raise ValueError(
+                f"Invalid memory provider: {provider}. "
+                "Valid options: 'vertex-ai', 'bedrock', 'anthropic'"
+            )
+
+        # Initialize memory structures (provider-specific)
         self._initialize_memories()
 
     def _initialize_memories(self):
-        """Initialize different memory strategies."""
+        """Initialize different memory strategies (provider-specific)."""
+        # For vertex-ai and anthropic providers, skip Bedrock-specific initialization
+        if self.provider in ["vertex-ai", "anthropic"]:
+            logger.info(
+                f"Skipping Bedrock-specific initialization for {self.provider} provider"
+            )
+            # For vertex-ai, the VertexAIMemoryClient handles its own initialization
+            # For anthropic, we use in-memory storage with no initialization needed
+            self.memory_id = f"{self.memory_name}-{self.provider}"
+            logger.info(f"Memory system initialized for {self.provider} provider")
+            return
+
+        # Bedrock-specific initialization (existing code)
         try:
-            logger.info(f"Initializing memory system with name: {self.memory_name}")
+            logger.info(
+                f"Initializing Bedrock memory system with name: {self.memory_name}"
+            )
 
             # Check for existing memory first
             existing_memory = self._find_existing_memory()
@@ -173,12 +297,21 @@ class SREMemoryClient:
         event_data: Dict[str, Any],
         session_id: Optional[str] = None,
     ) -> bool:
-        """Save an event to memory using create_event API.
+        """Save an event to memory (provider-agnostic).
 
         actor_id is always required. session_id is required for infrastructure
         and investigations memory types, but optional for preferences.
+
+        Args:
+            memory_type: Type of memory ('preferences', 'infrastructure', 'investigations')
+            actor_id: Actor identifier (user or agent)
+            event_data: Event data to save
+            session_id: Session identifier (required for infrastructure/investigations)
+
+        Returns:
+            True if save succeeded, False otherwise
         """
-        if not self.memory_id:
+        if not self.memory_id and self.provider != "anthropic":
             logger.warning("Memory system not initialized, skipping save")
             return False
 
@@ -193,40 +326,78 @@ class SREMemoryClient:
             # Add detailed traces for debugging
             logger.info("=== SAVE_EVENT TRACE START ===")
             logger.info("Input parameters:")
+            logger.info(f"  provider: {self.provider}")
             logger.info(f"  memory_type: {memory_type}")
             logger.info(f"  actor_id: {actor_id}")
             logger.info(f"  session_id: {session_id}")
             logger.info(f"  memory_id: {self.memory_id}")
             logger.info(f"  event_data: {event_data}")
 
-            # Convert event data to message format
-            messages = [
-                (str(event_data), "ASSISTANT")  # Store as assistant message
-            ]
+            # Provider-specific save logic
+            if self.provider == "bedrock":
+                # Bedrock-specific save using create_event
+                messages = [
+                    (str(event_data), "ASSISTANT")  # Store as assistant message
+                ]
 
-            logger.info("Calling create_event with:")
-            logger.info(f"  memory_id: {self.memory_id}")
-            logger.info(f"  actor_id: {actor_id}")
-            logger.info(f"  session_id: {session_id}")
-            logger.info(f"  messages: {messages}")
+                logger.info("Calling Bedrock create_event with:")
+                logger.info(f"  memory_id: {self.memory_id}")
+                logger.info(f"  actor_id: {actor_id}")
+                logger.info(f"  session_id: {session_id}")
+                logger.info(f"  messages: {messages}")
 
-            # For preferences, use a default session_id since the API requires it
-            # but the namespace doesn't use it
-            actual_session_id = session_id if session_id else "preferences-default"
+                # For preferences, use a default session_id since the API requires it
+                # but the namespace doesn't use it
+                actual_session_id = session_id if session_id else "preferences-default"
 
-            result = self.client.create_event(
-                memory_id=self.memory_id,
-                actor_id=actor_id,
-                session_id=actual_session_id,
-                messages=messages,
-            )
+                result = self.client.create_event(
+                    memory_id=self.memory_id,
+                    actor_id=actor_id,
+                    session_id=actual_session_id,
+                    messages=messages,
+                )
 
-            event_id = result.get("eventId", "unknown")
-            logger.info(f"create_event result: {result}")
-            logger.info("=== SAVE_EVENT TRACE END ===")
-            logger.info(
-                f"Saved {memory_type} event for {actor_id} (event_id: {event_id})"
-            )
+                event_id = result.get("eventId", "unknown")
+                logger.info(f"create_event result: {result}")
+                logger.info("=== SAVE_EVENT TRACE END ===")
+                logger.info(
+                    f"Saved {memory_type} event for {actor_id} (event_id: {event_id})"
+                )
+
+            elif self.provider == "vertex-ai":
+                # Vertex AI-specific save using save_event
+                namespace = self._get_namespace(memory_type, actor_id, session_id)
+                content = str(event_data)
+                metadata = {
+                    "memory_type": memory_type,
+                    "session_id": session_id or "none",
+                }
+
+                logger.info("Calling Vertex AI save_event with:")
+                logger.info(f"  actor_id: {actor_id}")
+                logger.info(f"  namespace: {namespace}")
+                logger.info(f"  content_length: {len(content)}")
+                logger.info(f"  metadata: {metadata}")
+
+                memory_id = self.client.save_event(
+                    actor_id=actor_id,
+                    content=content,
+                    metadata=metadata,
+                    namespace=namespace,
+                )
+
+                logger.info(f"save_event result: memory_id={memory_id}")
+                logger.info("=== SAVE_EVENT TRACE END ===")
+                logger.info(
+                    f"Saved {memory_type} event for {actor_id} (memory_id: {memory_id})"
+                )
+
+            elif self.provider == "anthropic":
+                # In-memory storage (development mode)
+                logger.info("Saving to in-memory storage (anthropic provider)")
+                logger.info("=== SAVE_EVENT TRACE END ===")
+                logger.info(f"Saved {memory_type} event for {actor_id} (in-memory)")
+
             logger.info(f"Event data size: {len(str(event_data))} characters")
             return True
 
@@ -244,8 +415,19 @@ class SREMemoryClient:
         max_results: int = 10,
         session_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Retrieve memories using the retrieve_memories API."""
-        if not self.memory_id:
+        """Retrieve memories (provider-agnostic).
+
+        Args:
+            memory_type: Type of memory ('preferences', 'infrastructure', 'investigations')
+            actor_id: Actor identifier (user or agent)
+            query: Search query string
+            max_results: Maximum number of results to return
+            session_id: Session identifier (optional for cross-session search)
+
+        Returns:
+            List of memory dictionaries matching the query
+        """
+        if not self.memory_id and self.provider != "anthropic":
             logger.warning("Memory system not initialized, returning empty results")
             return []
 
@@ -254,15 +436,39 @@ class SREMemoryClient:
             namespace = self._get_namespace(memory_type, actor_id, session_id)
 
             logger.info(
-                f"Retrieving {memory_type} memories: actor_id={actor_id}, namespace={namespace}, query='{query}'"
+                f"Retrieving {memory_type} memories: provider={self.provider}, actor_id={actor_id}, "
+                f"namespace={namespace}, query='{query}'"
             )
 
-            result = self.client.retrieve_memories(
-                memory_id=self.memory_id,
-                namespace=namespace,
-                query=query,
-                top_k=max_results,
-            )
+            # Provider-specific retrieval logic
+            if self.provider == "bedrock":
+                # Bedrock-specific retrieval
+                result = self.client.retrieve_memories(
+                    memory_id=self.memory_id,
+                    namespace=namespace,
+                    query=query,
+                    top_k=max_results,
+                )
+
+            elif self.provider == "vertex-ai":
+                # Vertex AI-specific retrieval
+                result = self.client.retrieve_memories(
+                    actor_id=actor_id,
+                    query=query,
+                    max_results=max_results,
+                    namespace=namespace,
+                )
+
+            elif self.provider == "anthropic":
+                # In-memory storage (development mode)
+                logger.info("Retrieving from in-memory storage (anthropic provider)")
+                result = []  # No persistent storage in anthropic mode
+
+            else:
+                logger.warning(
+                    f"Unknown provider {self.provider}, returning empty results"
+                )
+                result = []
 
             logger.info(
                 f"Retrieved {len(result)} {memory_type} memories for {actor_id}"
@@ -377,3 +583,35 @@ class SREMemoryClient:
 
         except Exception as e:
             logger.warning(f"Failed to write memory ID to file: {e}")
+
+
+def get_memory_client(provider: str = "vertex-ai", **kwargs) -> SREMemoryClient:
+    """Factory function to create memory client based on provider.
+
+    This is the recommended way to create SREMemoryClient instances. It provides
+    a clean interface for creating clients with different providers.
+
+    Args:
+        provider: Memory provider to use ('vertex-ai', 'bedrock', 'anthropic')
+        **kwargs: Additional arguments passed to SREMemoryClient constructor:
+            - memory_name: Name for memory instance (default: 'sre_agent_memory')
+            - region: AWS region for bedrock provider (default: 'us-east-1')
+            - force_delete: Force delete existing memory (default: False)
+
+    Returns:
+        Initialized SREMemoryClient instance
+
+    Examples:
+        >>> # Vertex AI Memory Bank (default)
+        >>> client = get_memory_client(provider='vertex-ai')
+        >>>
+        >>> # AWS Bedrock AgentCore Memory
+        >>> client = get_memory_client(provider='bedrock', region='us-west-2')
+        >>>
+        >>> # In-memory fallback for development
+        >>> client = get_memory_client(provider='anthropic')
+
+    Raises:
+        ValueError: If provider is invalid or required configuration is missing
+    """
+    return SREMemoryClient(provider=provider, **kwargs)

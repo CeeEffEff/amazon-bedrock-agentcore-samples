@@ -9,8 +9,10 @@ for authentication, access, and configuration issues.
 import logging
 from typing import Any, Dict
 
+import vertexai
 from langchain_anthropic import ChatAnthropic
 from langchain_aws import ChatBedrock
+from langchain_google_vertexai import ChatVertexAI
 
 from .constants import SREConstants
 
@@ -39,7 +41,7 @@ def create_llm_with_error_handling(provider: str = "bedrock", **kwargs):
     """Create LLM instance with proper error handling and helpful error messages.
 
     Args:
-        provider: LLM provider ("anthropic" or "bedrock")
+        provider: LLM provider ("anthropic", "bedrock", or "vertex-ai")
         **kwargs: Additional configuration overrides
 
     Returns:
@@ -51,9 +53,9 @@ def create_llm_with_error_handling(provider: str = "bedrock", **kwargs):
         LLMAccessError: For access/permission failures
         ValueError: For unsupported providers
     """
-    if provider not in ["anthropic", "bedrock"]:
+    if provider not in ["anthropic", "bedrock", "vertex-ai"]:
         raise ValueError(
-            f"Unsupported provider: {provider}. Use 'anthropic' or 'bedrock'"
+            f"Unsupported provider: {provider}. Use 'anthropic', 'bedrock', or 'vertex-ai'"
         )
 
     logger.info(f"Creating LLM with provider: {provider}")
@@ -64,11 +66,17 @@ def create_llm_with_error_handling(provider: str = "bedrock", **kwargs):
         if provider == "anthropic":
             logger.info(f"Creating Anthropic LLM - Model: {config['model_id']}")
             return _create_anthropic_llm(config)
-        else:  # bedrock
+        elif provider == "bedrock":
             logger.info(
                 f"Creating Bedrock LLM - Model: {config['model_id']}, Region: {config['region_name']}"
             )
             return _create_bedrock_llm(config)
+        elif provider == "vertex-ai":
+            logger.info(
+                f"Creating Vertex AI LLM - Model: {config['model_id']}, "
+                f"Location: {config.get('location', 'europe-west1')}"
+            )
+            return _create_vertex_ai_llm(config)
 
     except Exception as e:
         error_msg = _get_helpful_error_message(provider, e)
@@ -104,6 +112,29 @@ def _create_bedrock_llm(config: Dict[str, Any]):
     )
 
 
+def _create_vertex_ai_llm(config: Dict[str, Any]):
+    """Create Vertex AI LLM instance for Claude models."""
+    import os
+
+    # Get project from environment
+    project = os.getenv("GOOGLE_CLOUD_PROJECT")
+    if not project:
+        raise ValueError("GOOGLE_CLOUD_PROJECT environment variable not set")
+
+    # Initialize Vertex AI
+    location = config.get("location", "europe-west1")
+    vertexai.init(project=project, location=location)
+
+    # Create ChatVertexAI instance
+    return ChatVertexAI(
+        model_name=config["model_id"],
+        max_output_tokens=config["max_tokens"],
+        temperature=config["temperature"],
+        project=project,
+        location=location,
+    )
+
+
 def _is_auth_error(error: Exception) -> bool:
     """Check if error is authentication-related."""
     error_str = str(error).lower()
@@ -117,6 +148,9 @@ def _is_auth_error(error: Exception) -> bool:
         "permission denied",
         "403",
         "401",
+        "gcp",
+        "google",
+        "application default credentials",
     ]
     return any(keyword in error_str for keyword in auth_keywords)
 
@@ -170,7 +204,7 @@ def _get_helpful_error_message(provider: str, error: Exception) -> str:
                 "  4. Or switch to Bedrock: sre-agent --provider bedrock"
             )
 
-    else:  # bedrock
+    elif provider == "bedrock":
         if _is_auth_error(error):
             return (
                 f"Amazon Bedrock authentication failed: {base_error}\n"
@@ -202,6 +236,38 @@ def _get_helpful_error_message(provider: str, error: Exception) -> str:
                 "  5. Or switch to Anthropic: sre-agent --provider anthropic"
             )
 
+    elif provider == "vertex-ai":
+        if _is_auth_error(error):
+            return (
+                f"Vertex AI authentication failed: {base_error}\n"
+                "Solutions:\n"
+                "  1. Set GOOGLE_CLOUD_PROJECT environment variable\n"
+                "  2. Authenticate with: gcloud auth application-default login\n"
+                "  3. Set GOOGLE_APPLICATION_CREDENTIALS to service account JSON path\n"
+                "  4. Check IAM permissions for Vertex AI API access\n"
+                "  5. Or switch to Anthropic: sre-agent --provider anthropic"
+            )
+        elif _is_access_error(error):
+            return (
+                f"Vertex AI access denied: {base_error}\n"
+                "Solutions:\n"
+                "  1. Enable Vertex AI API in GCP Console\n"
+                "  2. Enable Model Garden API for Claude models\n"
+                "  3. Check if the location supports Claude models\n"
+                "  4. Verify IAM permissions (roles/aiplatform.user)\n"
+                "  5. Or switch to Anthropic: sre-agent --provider anthropic"
+            )
+        else:
+            return (
+                f"Vertex AI provider error: {base_error}\n"
+                "Solutions:\n"
+                "  1. Check GCP service status\n"
+                "  2. Verify the location supports Vertex AI\n"
+                "  3. Try a different GCP region\n"
+                "  4. Check your internet connection\n"
+                "  5. Or switch to Anthropic: sre-agent --provider anthropic"
+            )
+
 
 def validate_provider_access(provider: str = "bedrock", **kwargs) -> bool:
     """Validate if the specified provider is accessible.
@@ -214,7 +280,7 @@ def validate_provider_access(provider: str = "bedrock", **kwargs) -> bool:
         True if provider is accessible, False otherwise
     """
     try:
-        llm = create_llm_with_error_handling(provider, **kwargs)
+        create_llm_with_error_handling(provider, **kwargs)
         # Try a simple test call to validate access
         # Note: This is a minimal validation - actual usage may still fail
         logger.info(f"Provider {provider} validation successful")

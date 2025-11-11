@@ -29,6 +29,78 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _sanitize_schema_for_vertex_ai(schema: dict) -> dict:
+    """Remove additionalProperties and fix anyOf with null for Vertex AI compatibility.
+
+    Vertex AI's function calling doesn't support:
+    1. The additionalProperties field (Pydantic v2 adds it for dict-typed fields)
+    2. The anyOf pattern with null type (e.g., anyOf: [{type: "string"}, {type: "null"}])
+       - This causes "Invalid enum value NULL" Protobuf errors
+
+    This function recursively removes additionalProperties and converts optional
+    fields from anyOf pattern to just the base type.
+
+    Args:
+        schema: JSON schema dict from Pydantic model
+
+    Returns:
+        Sanitized schema dict compatible with Vertex AI
+    """
+    if not isinstance(schema, dict):
+        return schema
+
+    # Create a copy to avoid mutating the original
+    sanitized = {}
+
+    for key, value in schema.items():
+        # Skip additionalProperties entirely
+        if key == "additionalProperties":
+            continue
+
+        # Handle anyOf pattern - convert optional fields to just the base type
+        # Pattern: anyOf: [{type: "string"}, {type: "null"}] → type: "string"
+        if key == "anyOf" and isinstance(value, list):
+            # Check if this is an optional field pattern (has null type)
+            non_null_types = [item for item in value if item.get("type") != "null"]
+            has_null = any(item.get("type") == "null" for item in value)
+
+            if has_null and len(non_null_types) == 1:
+                # Replace anyOf with just the non-null type
+                non_null_schema = non_null_types[0]
+                # Copy all properties from the non-null schema to sanitized
+                for k, v in _sanitize_schema_for_vertex_ai(non_null_schema).items():
+                    sanitized[k] = v
+                # Keep the default value if present
+                if "default" in schema:
+                    sanitized["default"] = schema["default"]
+                continue
+            else:
+                # Keep anyOf but sanitize its items
+                sanitized[key] = [_sanitize_schema_for_vertex_ai(item) for item in value]
+                continue
+
+        # Recursively sanitize nested structures
+        if key == "properties" and isinstance(value, dict):
+            sanitized[key] = {
+                k: _sanitize_schema_for_vertex_ai(v) for k, v in value.items()
+            }
+        elif key == "items" and isinstance(value, dict):
+            sanitized[key] = _sanitize_schema_for_vertex_ai(value)
+        elif key == "allOf" and isinstance(value, list):
+            sanitized[key] = [_sanitize_schema_for_vertex_ai(item) for item in value]
+        elif key == "$defs" and isinstance(value, dict):
+            # Sanitize schema definitions
+            sanitized[key] = {
+                k: _sanitize_schema_for_vertex_ai(v) for k, v in value.items()
+            }
+        elif isinstance(value, dict):
+            sanitized[key] = _sanitize_schema_for_vertex_ai(value)
+        else:
+            sanitized[key] = value
+
+    return sanitized
+
+
 def _sanitize_actor_id(actor_id: str) -> str:
     """Sanitize actor_id to comply with AWS Bedrock memory regex: [a-zA-Z0-9][a-zA-Z0-9-_/]*"""
     # Replace spaces with hyphens, keep original case, keep only allowed characters
@@ -50,6 +122,12 @@ class SavePreferenceInput(BaseModel):
     )
     actor_id: str = Field(description="Actor ID for memory storage")
 
+    @classmethod
+    def model_json_schema(cls, **kwargs):
+        """Generate JSON schema with Vertex AI compatibility."""
+        schema = super().model_json_schema(**kwargs)
+        return _sanitize_schema_for_vertex_ai(schema)
+
 
 class SaveInfrastructureInput(BaseModel):
     """Input schema for SaveInfrastructureTool."""
@@ -65,6 +143,12 @@ class SaveInfrastructureInput(BaseModel):
         description="REQUIRED: Session ID for infrastructure memory storage"
     )
 
+    @classmethod
+    def model_json_schema(cls, **kwargs):
+        """Generate JSON schema with Vertex AI compatibility."""
+        schema = super().model_json_schema(**kwargs)
+        return _sanitize_schema_for_vertex_ai(schema)
+
 
 class SaveInvestigationInput(BaseModel):
     """Input schema for SaveInvestigationTool."""
@@ -78,6 +162,12 @@ class SaveInvestigationInput(BaseModel):
         description="REQUIRED: Session ID for investigation memory storage"
     )
 
+    @classmethod
+    def model_json_schema(cls, **kwargs):
+        """Generate JSON schema with Vertex AI compatibility."""
+        schema = super().model_json_schema(**kwargs)
+        return _sanitize_schema_for_vertex_ai(schema)
+
 
 class SavePreferenceTool(BaseTool):
     """Tool for saving user preferences to long-term memory."""
@@ -88,7 +178,7 @@ class SavePreferenceTool(BaseTool):
     - Escalation contacts and notification channels
     - Workflow preferences and operational styles
     - User-specific configurations and settings
-    
+
     Required fields:
     - content: UserPreference object with:
       - user_id: str (unique identifier for the user)
@@ -96,8 +186,8 @@ class SavePreferenceTool(BaseTool):
       - preference_value: dict (the actual preference data)
     - context: str (REQUIRED - describes where/why this preference was captured)
     - actor_id: str (REQUIRED - use the user_id from content.user_id, NOT the agent actor_id)
-    
-    CRITICAL: For preferences, actor_id MUST be the user_id (e.g., "Alice") to ensure 
+
+    CRITICAL: For preferences, actor_id MUST be the user_id (e.g., "Alice") to ensure
     preferences are saved to the correct user namespace (/sre/users/{user_id}/preferences).
     """
     args_schema: Type[BaseModel] = SavePreferenceInput
@@ -111,6 +201,30 @@ class SavePreferenceTool(BaseTool):
     def memory_client(self) -> SREMemoryClient:
         """Get the memory client."""
         return getattr(self, "_memory_client")
+
+    @property
+    def tool_call_schema(self) -> type[BaseModel]:
+        """Get sanitized tool call schema for Vertex AI compatibility.
+
+        Override the default tool_call_schema to ensure the generated subset model
+        returns a sanitized schema that removes anyOf patterns with null types and
+        additionalProperties fields that are incompatible with Vertex AI.
+        """
+        # Get the subset model from parent
+        subset_model = super().tool_call_schema
+
+        # Create a wrapper that sanitizes the schema when model_json_schema() is called
+        original_model_json_schema = subset_model.model_json_schema
+
+        @classmethod
+        def sanitized_model_json_schema(cls, **kwargs):
+            schema = original_model_json_schema(**kwargs)
+            return _sanitize_schema_for_vertex_ai(schema)
+
+        # Replace the method on the class
+        subset_model.model_json_schema = sanitized_model_json_schema
+
+        return subset_model
 
     def _run(
         self,
@@ -157,7 +271,7 @@ class SaveInfrastructureTool(BaseTool):
     - Service dependencies and relationships
     - Infrastructure patterns and configurations
     - Performance baselines and thresholds
-    
+
     Required fields:
     - content: InfrastructureKnowledge object with:
       - service_name: str (name of the service or infrastructure component)
@@ -179,6 +293,30 @@ class SaveInfrastructureTool(BaseTool):
     def memory_client(self) -> SREMemoryClient:
         """Get the memory client."""
         return getattr(self, "_memory_client")
+
+    @property
+    def tool_call_schema(self) -> type[BaseModel]:
+        """Get sanitized tool call schema for Vertex AI compatibility.
+
+        Override the default tool_call_schema to ensure the generated subset model
+        returns a sanitized schema that removes anyOf patterns with null types and
+        additionalProperties fields that are incompatible with Vertex AI.
+        """
+        # Get the subset model from parent
+        subset_model = super().tool_call_schema
+
+        # Create a wrapper that sanitizes the schema when model_json_schema() is called
+        original_model_json_schema = subset_model.model_json_schema
+
+        @classmethod
+        def sanitized_model_json_schema(cls, **kwargs):
+            schema = original_model_json_schema(**kwargs)
+            return _sanitize_schema_for_vertex_ai(schema)
+
+        # Replace the method on the class
+        subset_model.model_json_schema = sanitized_model_json_schema
+
+        return subset_model
 
     def _run(
         self,
@@ -226,7 +364,7 @@ class SaveInvestigationTool(BaseTool):
     - Investigation timeline and actions taken
     - Key findings and resolution strategies
     - Incident patterns and lessons learned
-    
+
     Required fields:
     - content: InvestigationSummary object with:
       - incident_id: str (unique identifier for the incident)
@@ -250,6 +388,30 @@ class SaveInvestigationTool(BaseTool):
     def memory_client(self) -> SREMemoryClient:
         """Get the memory client."""
         return getattr(self, "_memory_client")
+
+    @property
+    def tool_call_schema(self) -> type[BaseModel]:
+        """Get sanitized tool call schema for Vertex AI compatibility.
+
+        Override the default tool_call_schema to ensure the generated subset model
+        returns a sanitized schema that removes anyOf patterns with null types and
+        additionalProperties fields that are incompatible with Vertex AI.
+        """
+        # Get the subset model from parent
+        subset_model = super().tool_call_schema
+
+        # Create a wrapper that sanitizes the schema when model_json_schema() is called
+        original_model_json_schema = subset_model.model_json_schema
+
+        @classmethod
+        def sanitized_model_json_schema(cls, **kwargs):
+            schema = original_model_json_schema(**kwargs)
+            return _sanitize_schema_for_vertex_ai(schema)
+
+        # Replace the method on the class
+        subset_model.model_json_schema = sanitized_model_json_schema
+
+        return subset_model
 
     def _run(
         self,
@@ -308,6 +470,12 @@ class RetrieveMemoryInput(BaseModel):
         default=None,
     )
 
+    @classmethod
+    def model_json_schema(cls, **kwargs):
+        """Generate JSON schema with Vertex AI compatibility."""
+        schema = super().model_json_schema(**kwargs)
+        return _sanitize_schema_for_vertex_ai(schema)
+
 
 class RetrieveMemoryTool(BaseTool):
     """Tool for retrieving memories during SRE operations."""
@@ -318,7 +486,7 @@ class RetrieveMemoryTool(BaseTool):
     - User preferences for current context (escalation, notification, workflow preferences)
     - Infrastructure knowledge about services (dependencies, patterns, baselines)
     - Past investigation summaries (similar issues, resolution strategies)
-    
+
     Parameters:
     - memory_type: "preference", "infrastructure", or "investigation"
     - query: search terms for relevant memories
@@ -350,6 +518,30 @@ class RetrieveMemoryTool(BaseTool):
     def set_user_id(self, user_id: str) -> None:
         """Set the user_id for this tool instance."""
         object.__setattr__(self, "_user_id", user_id)
+
+    @property
+    def tool_call_schema(self) -> type[BaseModel]:
+        """Get sanitized tool call schema for Vertex AI compatibility.
+
+        Override the default tool_call_schema to ensure the generated subset model
+        returns a sanitized schema that removes anyOf patterns with null types and
+        additionalProperties fields that are incompatible with Vertex AI.
+        """
+        # Get the subset model from parent
+        subset_model = super().tool_call_schema
+
+        # Create a wrapper that sanitizes the schema when model_json_schema() is called
+        original_model_json_schema = subset_model.model_json_schema
+
+        @classmethod
+        def sanitized_model_json_schema(cls, **kwargs):
+            schema = original_model_json_schema(**kwargs)
+            return _sanitize_schema_for_vertex_ai(schema)
+
+        # Replace the method on the class
+        subset_model.model_json_schema = sanitized_model_json_schema
+
+        return subset_model
 
     def _run(
         self,

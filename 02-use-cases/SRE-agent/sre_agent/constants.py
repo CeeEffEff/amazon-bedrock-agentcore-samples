@@ -32,7 +32,7 @@ class ModelConfig(BaseModel):
 
     # GCP Vertex AI model IDs
     vertex_ai_model_id: str = Field(
-        default="claude-3-7-sonnet@20250318",
+        default="gemini-2.5-flash",
         description="Default GCP Vertex AI Claude model ID",
     )
 
@@ -62,7 +62,9 @@ class ModelConfig(BaseModel):
 class GCPConfig(BaseModel):
     """GCP configuration constants."""
 
-    default_location: str = Field(default="us-central1", description="Default GCP location")
+    default_location: str = Field(
+        default="europe-west1", description="Default GCP location"
+    )
 
     vertex_ai_endpoint: str = Field(
         default="https://aiplatform.googleapis.com",
@@ -77,7 +79,7 @@ class GCPConfig(BaseModel):
     project_id: str = Field(default="", description="GCP Project ID")
 
     vertex_ai_location: str = Field(
-        default="us-central1",
+        default="europe-west1",
         description="GCP Vertex AI location for model deployment",
     )
 
@@ -87,7 +89,7 @@ class GCPConfig(BaseModel):
     )
 
     artifact_registry_location: str = Field(
-        default="us-central1",
+        default="europe-west1",
         description="GCP Artifact Registry location for container images",
     )
 

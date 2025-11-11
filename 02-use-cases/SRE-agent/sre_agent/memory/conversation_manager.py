@@ -81,15 +81,14 @@ class ConversationMemoryManager:
             # Format message as tuple for AgentCore memory
             message_tuple = (content, role)
 
-            # Use AgentCore's create_event with user_id as actor_id
-            result = self.memory_client.client.create_event(
+            # Use AgentCore's save_event with user_id as actor_id
+            event_id = self.memory_client.client.save_event(
                 memory_id=self.memory_client.memory_id,
                 actor_id=user_id,  # Use user_id as actor_id as specified
                 session_id=session_id,  # Use provided session_id
                 messages=[message_tuple],  # AgentCore expects list of tuples
             )
 
-            event_id = result.get("eventId", "unknown")
             logger.info(
                 f"Successfully stored conversation message (event_id: {event_id})"
             )
@@ -153,15 +152,14 @@ class ConversationMemoryManager:
                 else:
                     truncated_messages.append((content, role))
 
-            # Use AgentCore's create_event with batch of messages
-            result = self.memory_client.client.create_event(
+            # Use AgentCore's save_event with batch of messages
+            event_id = self.memory_client.client.save_event(
                 memory_id=self.memory_client.memory_id,
                 actor_id=user_id,  # Use user_id as actor_id as specified
                 session_id=session_id,  # Use provided session_id
                 messages=truncated_messages,  # AgentCore expects list of tuples
             )
 
-            event_id = result.get("eventId", "unknown")
             logger.info(
                 f"Successfully stored conversation batch of {len(messages)} messages (event_id: {event_id})"
             )

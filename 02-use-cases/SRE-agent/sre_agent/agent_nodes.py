@@ -14,7 +14,8 @@ from langgraph.prebuilt import create_react_agent
 from .agent_state import AgentState
 from .constants import AgentMetadata
 from .llm_utils import create_llm_with_error_handling
-from .memory import SREMemoryClient, create_conversation_memory_manager
+from .memory import create_conversation_memory_manager
+from .memory.client import get_memory_client
 from .prompt_loader import prompt_loader
 
 # Logging will be configured by the main entry point
@@ -90,6 +91,7 @@ class BaseAgentNode:
         agent_metadata: AgentMetadata = None,
         **llm_kwargs,
     ):
+        self.memory_bank_id = llm_kwargs.get("agent_engine_id")
         # Use agent_metadata if provided, otherwise fall back to individual parameters
         if agent_metadata:
             self.name = agent_metadata.display_name
@@ -178,8 +180,14 @@ class BaseAgentNode:
             if user_id:
                 try:
                     # Get region from llm_kwargs if available
-                    region = self.llm_kwargs.get("region_name", "us-east-1") if self.llm_provider == "bedrock" else "us-east-1"
-                    memory_client = SREMemoryClient(region=region)
+                    region = (
+                        self.llm_kwargs.get("region_name", "us-east-1")
+                        if self.llm_provider == "bedrock"
+                        else "europe-west1"
+                    )
+                    memory_client = get_memory_client(
+                        provider="vertex-ai", region=region, memory_bank_id=self.memory_bank_id
+                    )
                     conversation_manager = create_conversation_memory_manager(
                         memory_client
                     )
@@ -210,10 +218,10 @@ class BaseAgentNode:
                     nonlocal agent_response  # Fix scope issue - allow access to outer variable
                     chunk_count = 0
                     logger.info(
-                        f"{self.name} - Executing agent with {[system_message] + messages + [user_message]}"
+                        f"{self.name} - Executing agent with {[system_message] + [messages[-1]] + [user_message]}"
                     )
                     async for chunk in self.agent.astream(
-                        {"messages": [system_message] + messages + [user_message]}
+                        {"messages": [system_message] + [messages[-1]] + [user_message]}
                     ):
                         chunk_count += 1
                         logger.info(
@@ -378,8 +386,14 @@ class BaseAgentNode:
 
                     # Use the SREMemoryClient that's already imported at the top
                     # Get region from llm_kwargs if available
-                    region = self.llm_kwargs.get("region_name", "us-east-1") if self.llm_provider == "bedrock" else "us-east-1"
-                    memory_client = SREMemoryClient(region=region)
+                    region = (
+                        self.llm_kwargs.get("region_name", "us-east-1")
+                        if self.llm_provider == "bedrock"
+                        else "us-east-1"
+                    )
+                    memory_client = get_memory_client(
+                        provider="vertex-ai", region=region, memory_bank_id=self.memory_bank_id
+                    )
                     memory_hooks = MemoryHookProvider(memory_client)
 
                     # Create response object for hooks

@@ -54,7 +54,8 @@ def _get_cognito_token(
             "scope": "invoke:gateway",
         }
         # Send as JSON for Auth0
-        response_method = lambda: requests.post(url, headers=headers, json=data)
+        def response_method():
+            return requests.post(url, headers=headers, json=data)
     else:
         # Cognito format
         url = f"{cognito_domain_url.rstrip('/')}/oauth2/token"
@@ -65,7 +66,8 @@ def _get_cognito_token(
             "client_secret": client_secret,
         }
         # Send as form data for Cognito
-        response_method = lambda: requests.post(url, headers=headers, data=data)
+        def response_method():
+            return requests.post(url, headers=headers, data=data)
 
     try:
         # Make the request

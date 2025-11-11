@@ -82,11 +82,19 @@ uv pip install -e .
 
 # Configure environment variables
 cp sre_agent/.env.example sre_agent/.env
-# Edit sre_agent/.env and add your Anthropic API key if using Anthropic directly:
+# Edit sre_agent/.env and configure for your environment:
+#
+# For LOCAL DEVELOPMENT (no cloud credentials required for backend servers):
+# LOCAL_DEV_MODE=true
+#
+# For using Anthropic API directly (optional):
 # ANTHROPIC_API_KEY=sk-ant-your-key-here
-# 
+#
 # Note: If you are using Amazon Bedrock models for inference, you do not need to
 # make any changes to the .env file - the defaults are good to get started
+#
+# IMPORTANT: Backend servers serve synthetic demo data from JSON files.
+# Set LOCAL_DEV_MODE=true to run backend servers without AWS credentials.
 
 # Openapi Templates get replaced with your backend domain and saved as .yaml
 BACKEND_DOMAIN=api.mycompany.com ./backend/openapi_specs/generate_specs.sh
@@ -219,6 +227,34 @@ sre-agent --output-dir ./investigations --query "Analyze memory usage trends"
 # Use Amazon Bedrock with specific profile
 AWS_PROFILE=production sre-agent --provider bedrock --interactive
 ```
+
+### ADK Web Browser UI (GCP Development Tool)
+
+For teams migrating to Google Cloud Platform, the SRE Agent supports ADK Web - a browser-based visual debugging interface that provides real-time trace inspection and interactive testing.
+
+```bash
+# Start ADK Web (IMPORTANT: run from parent directory)
+cd /path/to/02-use-cases
+adk web
+
+# Opens browser at http://localhost:8000
+# - Select "sre_agent" from dropdown
+# - Enter investigation queries
+# - View execution traces in Events tab
+```
+
+**When to Use:**
+- **ADK Web**: Visual debugging, trace inspection, team demos during development
+- **CLI**: Production investigations, automation, long-running operations
+
+**Prerequisites:**
+- `GOOGLE_CLOUD_PROJECT` set in `sre_agent/.env`
+- Backend servers running
+- GCP credentials configured
+
+**Learn More:**
+- Complete usage guide: `docs/adk_web_usage.md`
+- Implementation details: `docs/gcp_migration/task_adk_web_research/`
 
 ## Development to Production Deployment Flow
 
@@ -357,6 +393,27 @@ If you encounter "gateway connection failed" or "MCP tools unavailable" errors:
 2. Run `./scripts/configure_gateway.sh` to refresh authentication (from within the virtual environment)
 3. Verify backend servers are running with `ps aux | grep python`
 4. Check SSL certificate validity if using HTTPS
+
+### Troubleshooting Backend Server Credential Errors
+
+If backend servers fail to start with "Unable to locate credentials" or "NoCredentialsError":
+
+**Problem**: Backend servers are trying to authenticate with AWS but credentials are not available.
+
+**Solution for Local Development**:
+```bash
+# Option 1: Set environment variable (temporary)
+export LOCAL_DEV_MODE=true
+./scripts/start_demo_backend.sh
+
+# Option 2: Add to .env file (permanent for local dev)
+echo "LOCAL_DEV_MODE=true" >> sre_agent/.env
+./scripts/start_demo_backend.sh
+```
+
+**Why this happens**: Backend servers serve synthetic demo data from JSON files but were originally configured for AWS production deployments. LOCAL_DEV_MODE bypasses AWS credential checks and uses a hardcoded API key for local development.
+
+**Important**: Never set LOCAL_DEV_MODE=true in production environments. This setting is for local development only.
 
 ## Clean up instructions
 

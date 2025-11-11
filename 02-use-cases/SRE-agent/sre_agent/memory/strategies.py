@@ -3,7 +3,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -43,6 +43,11 @@ def _infer_preference_type(categories: List[str]) -> str:
 class UserPreference(BaseModel):
     """User preference memory model."""
 
+    model_config = ConfigDict(
+        # Exclude additionalProperties from JSON schema for Vertex AI compatibility
+        json_schema_extra={"additionalProperties": False}
+    )
+
     user_id: str = Field(description="Unique identifier for the user")
     preference_type: str = Field(
         description="Type of preference: escalation, notification, workflow, style"
@@ -58,6 +63,11 @@ class UserPreference(BaseModel):
 
 class InfrastructureKnowledge(BaseModel):
     """Infrastructure knowledge memory model."""
+
+    model_config = ConfigDict(
+        # Exclude additionalProperties from JSON schema for Vertex AI compatibility
+        json_schema_extra={"additionalProperties": False}
+    )
 
     service_name: str = Field(
         description="Name of the service or infrastructure component"
@@ -82,6 +92,11 @@ class InfrastructureKnowledge(BaseModel):
 
 class InvestigationSummary(BaseModel):
     """Investigation summary memory model."""
+
+    model_config = ConfigDict(
+        # Exclude additionalProperties from JSON schema for Vertex AI compatibility
+        json_schema_extra={"additionalProperties": False}
+    )
 
     incident_id: str = Field(description="Unique identifier for the incident")
     query: str = Field(description="Original user query that started the investigation")

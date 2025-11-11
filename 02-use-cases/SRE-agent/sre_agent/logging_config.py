@@ -57,6 +57,13 @@ def configure_logging(debug: Optional[bool] = None) -> bool:
     else:
         mcp_logger.setLevel(logging.WARNING)
 
+    # Get the specific logger used by ADK.
+    adk_logger = logging.getLogger("google_adk")
+
+    # Set its level to DEBUG to ensure you capture ALL messages from the SDK,
+    # even if the general level is higher (like INFO).
+    adk_logger.setLevel(logging.DEBUG)
+
     return debug
 
 

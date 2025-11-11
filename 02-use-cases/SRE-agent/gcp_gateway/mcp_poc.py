@@ -23,12 +23,10 @@ import asyncio
 import logging
 import os
 from pathlib import Path
-from typing import Dict, Any
 
 # Configure logging
 logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
 
@@ -36,6 +34,7 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 # APPROACH 1: OpenAPIToolset (RECOMMENDED FOR SRE AGENT)
 # =============================================================================
+
 
 async def demo_openapi_integration():
     """
@@ -49,22 +48,29 @@ async def demo_openapi_integration():
     logger.info("=" * 80)
 
     try:
-        from google.adk.tools.openapi_tool.openapi_spec_parser.openapi_toolset import OpenAPIToolset
-        from google.adk.agents import Agent
         import yaml
+        from google.adk.agents import Agent
+        from google.adk.tools.openapi_tool.openapi_spec_parser.openapi_toolset import (
+            OpenAPIToolset,
+        )
 
         # Path to OpenAPI spec
-        spec_path = Path(__file__).parent.parent / "backend" / "openapi_specs" / "k8s_api.yaml.template"
+        spec_path = (
+            Path(__file__).parent.parent
+            / "backend"
+            / "openapi_specs"
+            / "k8s_api.yaml.template"
+        )
 
         if not spec_path.exists():
             logger.error(f"OpenAPI spec not found at: {spec_path}")
             return
 
         # Load OpenAPI spec
-        with open(spec_path, 'r') as f:
+        with open(spec_path, "r") as f:
             spec_content = f.read()
             # Replace template variables for local testing
-            spec_content = spec_content.replace('{{BACKEND_DOMAIN}}', 'localhost')
+            spec_content = spec_content.replace("{{BACKEND_DOMAIN}}", "localhost")
             spec_dict = yaml.safe_load(spec_content)
 
         logger.info(f"Loaded OpenAPI spec from: {spec_path}")
@@ -78,18 +84,18 @@ async def demo_openapi_integration():
             spec_dict=spec_dict,
             # Authentication configuration
             auth_scheme="apiKey",  # Matches the OpenAPI security scheme
-            auth_credential=os.getenv("SRE_BACKEND_API_KEY", "your-api-key-here")
+            auth_credential=os.getenv("SRE_BACKEND_API_KEY", "your-api-key-here"),
         )
 
         logger.info("✅ Successfully created OpenAPIToolset")
-        logger.info(f"   Available operations will be auto-generated as tools")
+        logger.info("   Available operations will be auto-generated as tools")
 
         # Create an agent with the toolset
         k8s_agent = Agent(
-            model="gemini-2.0-flash",
+            model="gemini-2.5-flash",
             name="k8s_agent",
             instruction="You are a Kubernetes specialist. Use the available tools to query pod status and diagnose issues.",
-            tools=[k8s_toolset]
+            tools=[k8s_toolset],
         )
 
         logger.info("✅ Successfully created Agent with OpenAPI tools")
@@ -110,7 +116,7 @@ async def demo_openapi_integration():
             "status": "success",
             "approach": "OpenAPIToolset",
             "toolset": k8s_toolset,
-            "agent": k8s_agent
+            "agent": k8s_agent,
         }
 
     except ImportError as e:
@@ -120,6 +126,7 @@ async def demo_openapi_integration():
     except Exception as e:
         logger.error(f"Error in OpenAPI demo: {e}")
         import traceback
+
         traceback.print_exc()
         return {"status": "error", "message": str(e)}
 
@@ -127,6 +134,7 @@ async def demo_openapi_integration():
 # =============================================================================
 # APPROACH 2: MCPToolset (For reference - if backends were MCP servers)
 # =============================================================================
+
 
 async def demo_mcp_http_integration():
     """
@@ -147,15 +155,15 @@ async def demo_mcp_http_integration():
 
         # Example configuration for connecting to an MCP server
         # NOTE: This won't work with our current REST API backends
-        mcp_toolset = MCPToolset(
+        MCPToolset(
             connection_params=StreamableHTTPConnectionParams(
                 url="http://localhost:8011/mcp",  # Hypothetical MCP endpoint
                 headers={
                     "Authorization": f"Bearer {os.getenv('SRE_BACKEND_API_KEY', 'key')}",
-                }
+                },
             ),
             # Optional: Filter specific tools
-            tool_filter=["get_pod_status", "list_pods"]
+            tool_filter=["get_pod_status", "list_pods"],
         )
 
         logger.info("✅ MCPToolset configuration created")
@@ -165,7 +173,7 @@ async def demo_mcp_http_integration():
         return {
             "status": "configured",
             "approach": "MCPToolset",
-            "note": "Requires MCP-compatible backends"
+            "note": "Requires MCP-compatible backends",
         }
 
     except ImportError as e:
@@ -179,6 +187,7 @@ async def demo_mcp_http_integration():
 # =============================================================================
 # APPROACH 2B: MCPToolset with Stdio (Alternative)
 # =============================================================================
+
 
 async def demo_mcp_stdio_integration():
     """
@@ -194,19 +203,24 @@ async def demo_mcp_stdio_integration():
     logger.info("=" * 80)
 
     try:
-        from google.adk.tools.mcp_tool.mcp_toolset import MCPToolset, StdioServerParameters
+        from google.adk.tools.mcp_tool.mcp_toolset import (
+            MCPToolset,
+            StdioServerParameters,
+        )
 
         # Example: Using an npm-based MCP server
         # This pattern is from the ADK samples
         tools, exit_stack = await MCPToolset.from_server(
             connection_params=StdioServerParameters(
                 command="npx",
-                args=["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+                args=["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
             )
         )
 
         logger.info("✅ MCP Stdio toolset created")
-        logger.info(f"   Tools loaded: {len(tools) if isinstance(tools, list) else 'N/A'}")
+        logger.info(
+            f"   Tools loaded: {len(tools) if isinstance(tools, list) else 'N/A'}"
+        )
         logger.info("   Exit stack for cleanup: available")
 
         # Clean up
@@ -215,7 +229,7 @@ async def demo_mcp_stdio_integration():
         return {
             "status": "success",
             "approach": "MCPToolset-Stdio",
-            "note": "Useful for local npm-based MCP tools"
+            "note": "Useful for local npm-based MCP tools",
         }
 
     except ImportError as e:
@@ -229,6 +243,7 @@ async def demo_mcp_stdio_integration():
 # =============================================================================
 # Comparison Summary
 # =============================================================================
+
 
 def print_comparison():
     """Print comparison of the two approaches"""
@@ -273,6 +288,7 @@ MIGRATION PATH:
 # Main Execution
 # =============================================================================
 
+
 async def main():
     """Run all POC demonstrations"""
     logger.info("\n🚀 Starting Google ADK MCP/OpenAPI Integration POC")
@@ -282,10 +298,10 @@ async def main():
     results = {}
 
     # Demo 1: OpenAPI Integration (RECOMMENDED)
-    results['openapi'] = await demo_openapi_integration()
+    results["openapi"] = await demo_openapi_integration()
 
     # Demo 2: MCP HTTP Integration (Reference)
-    results['mcp_http'] = await demo_mcp_http_integration()
+    results["mcp_http"] = await demo_mcp_http_integration()
 
     # Demo 3: MCP Stdio Integration (Reference)
     # Commented out as it requires npm/npx

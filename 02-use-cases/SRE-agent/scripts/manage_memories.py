@@ -37,7 +37,7 @@ sys.path.insert(0, str(project_root))
 
 from bedrock_agentcore.memory import MemoryClient
 
-from sre_agent.memory.client import SREMemoryClient
+from sre_agent.memory.client import get_memory_client
 from sre_agent.memory.config import _load_memory_config
 from sre_agent.memory.strategies import UserPreference, _save_user_preference
 
@@ -98,7 +98,7 @@ def _group_memories_by_actor(memories: list, memory_type: str) -> dict:
 
 
 def _list_memories_for_type(
-    client: SREMemoryClient, memory_type: str, actor_id: Optional[str] = None
+    client, memory_type: str, actor_id: Optional[str] = None
 ) -> None:
     """List all memories for a specific type."""
     print(f"\n=== {memory_type.upper()} MEMORIES ===")
@@ -173,7 +173,7 @@ def _delete_memory(memory_id: str) -> bool:
         logger.info(f"Deleting memory: {memory_id}")
         print(f"Deleting memory: {memory_id}...")
 
-        result = memory_client.delete_memory_and_wait(
+        memory_client.delete_memory_and_wait(
             memory_id=memory_id, max_wait=300, poll_interval=10
         )
 
@@ -194,7 +194,7 @@ def _delete_memory_record(memory_record_id: str) -> bool:
         memory_id = _read_memory_id()
 
         # Use the SREMemoryClient for proper configuration
-        client = SREMemoryClient(memory_name="sre_agent_memory")
+        client = get_memory_client(provider="vertex-ai", memory_name="sre_agent_memory")
 
         logger.info(
             f"Deleting memory record: {memory_record_id} from memory: {memory_id}"
@@ -202,7 +202,7 @@ def _delete_memory_record(memory_record_id: str) -> bool:
         print(f"Deleting memory record: {memory_record_id}...")
 
         # Use the underlying data plane client to delete the specific memory record
-        result = client.client.gmdp_client.delete_memory_record(
+        client.client.gmdp_client.delete_memory_record(
             memoryId=memory_id, memoryRecordId=memory_record_id
         )
 
@@ -374,7 +374,7 @@ def _handle_update_action(args) -> None:
         users_config = _load_user_preferences_from_yaml(yaml_file)
 
         # Create memory client
-        client = SREMemoryClient(memory_name="sre_agent_memory")
+        client = get_memory_client(provider="vertex-ai", memory_name="sre_agent_memory")
 
         total_added = 0
         total_deleted = 0
@@ -503,7 +503,7 @@ def _handle_list_action(args) -> None:
         print(f"Memory configuration loaded from: {memory_config}")
 
         # Create memory client (memory_id is set internally during initialization)
-        client = SREMemoryClient(memory_name="sre_agent_memory")
+        client = get_memory_client(provider="vertex-ai", memory_name="sre_agent_memory")
 
         # Verify the memory_id matches what we expect
         if client.memory_id != memory_id:

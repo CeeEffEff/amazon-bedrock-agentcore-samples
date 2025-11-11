@@ -9,6 +9,7 @@ by fetching the Secrets Manager ARN and then retrieving the secret value.
 import argparse
 import json
 import logging
+import os
 from typing import Any, Dict, Optional
 
 import boto3
@@ -169,6 +170,11 @@ def retrieve_api_key(
     """
     logger.info("Starting API key retrieval")
 
+    # Check for local development mode
+    if os.getenv("LOCAL_DEV_MODE", "").lower() in ("true", "1", "yes"):
+        logger.warning("LOCAL_DEV_MODE enabled - using hardcoded API key for local development")
+        return "local-dev-key-12345"
+
     # Create ACPS client
     client = _create_acps_client(region, endpoint_url)
 
@@ -192,7 +198,9 @@ def retrieve_api_key(
     secrets_manager_arn = api_key_secret_arn.get("secretArn")
     if not secrets_manager_arn:
         logger.error("No secretArn found in apiKeySecretArn")
-        logger.error(f"Available fields in apiKeySecretArn: {list(api_key_secret_arn.keys())}")
+        logger.error(
+            f"Available fields in apiKeySecretArn: {list(api_key_secret_arn.keys())}"
+        )
         return None
     logger.info(f"Using Secrets Manager ARN: {secrets_manager_arn}")
     # Retrieve the API key from Secrets Manager
@@ -251,7 +259,9 @@ def main() -> None:
     if api_key:
         print("✅ Successfully retrieved API key")
         # Do not print the full API key.
-        print("ℹ️ API key has been securely retrieved and is available for programmatic use.")
+        print(
+            "ℹ️ API key has been securely retrieved and is available for programmatic use."
+        )
     else:
         print("❌ Failed to retrieve API key")
 

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 
 import logging
-from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict
+import operator
+from typing import Any, Dict, List, Literal, Optional
 
-from langchain_core.messages import BaseMessage
+# from langchain.messages import BaseMessage
+from langchain_core.messages import AnyMessage, BaseMessage
 from langgraph.graph.message import add_messages
+
+# TypedDict
+# Annotated
+from typing_extensions import Annotated, TypedDict
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -25,6 +31,7 @@ class AgentState(TypedDict):
 
     # Conversation messages using LangGraph's message annotation
     messages: Annotated[List[BaseMessage], add_messages]
+    # messages: Annotated[List[AnyMessage], operator.add]
 
     # Which agent should act next (set by supervisor)
     next: Literal["kubernetes", "logs", "metrics", "runbooks", "FINISH"]
@@ -56,9 +63,5 @@ class AgentState(TypedDict):
     actor_id: Optional[str]  # Actor ID for memory storage and retrieval
     session_id: Optional[str]  # Session ID for conversation grouping
     memory_context: Optional[Dict[str, Any]]  # Retrieved memory context
-    captured_preferences: Optional[
-        List[Dict[str, Any]]
-    ]  # Preferences captured during session
-    captured_knowledge: Optional[
-        List[Dict[str, Any]]
-    ]  # Infrastructure knowledge captured
+    captured_preferences: Optional[List[Dict[str, Any]]]  # Preferences captured during session
+    captured_knowledge: Optional[List[Dict[str, Any]]]  # Infrastructure knowledge captured
