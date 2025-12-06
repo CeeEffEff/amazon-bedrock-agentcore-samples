@@ -15,9 +15,9 @@ gcp:
 
 # Model Configuration
 model:
-  name: ${MODEL_NAME:-gemini-2.0-flash}
+  name: ${MODEL_NAME:-gemini-2.5-flash}
   # Alternative models:
-  # - gemini-2.0-flash (fastest, recommended for development)
+  # - gemini-2.5-flash (fastest, recommended for development)
   # - gemini-2.5-flash (more capable, good for production)
   # - claude-sonnet-4 (when available via Vertex AI)
 
@@ -98,7 +98,7 @@ retry:
 # Agent Configuration
 agents:
   coordinator:
-    model: ${MODEL_NAME:-gemini-2.0-flash}
+    model: ${MODEL_NAME:-gemini-2.5-flash}
     instruction: |
       You are the SRE Coordinator. When a user reports an issue:
 
@@ -115,7 +115,7 @@ agents:
       Be thorough but concise. Focus on root cause analysis.
 
   k8s_agent:
-    model: ${MODEL_NAME:-gemini-2.0-flash}
+    model: ${MODEL_NAME:-gemini-2.5-flash}
     instruction: |
       You are a Kubernetes specialist. Use your tools to:
       - Check pod status and health
@@ -128,7 +128,7 @@ agents:
       Provide specific pod names, namespaces, and resource metrics.
 
   logs_agent:
-    model: ${MODEL_NAME:-gemini-2.0-flash}
+    model: ${MODEL_NAME:-gemini-2.5-flash}
     instruction: |
       You are a Logs specialist. Use your tools to:
       - Query application logs
@@ -140,7 +140,7 @@ agents:
       Provide specific error messages and timestamps.
 
   metrics_agent:
-    model: ${MODEL_NAME:-gemini-2.0-flash}
+    model: ${MODEL_NAME:-gemini-2.5-flash}
     instruction: |
       You are a Metrics specialist. Use your tools to:
       - Query performance metrics
@@ -152,7 +152,7 @@ agents:
       Provide specific metric values and time ranges.
 
   runbooks_agent:
-    model: ${MODEL_NAME:-gemini-2.0-flash}
+    model: ${MODEL_NAME:-gemini-2.5-flash}
     instruction: |
       You are a Runbooks specialist. Use your tools to:
       - Search for relevant runbooks

@@ -154,6 +154,40 @@ adk web
 - **Local Testing**: Use ngrok or similar for local HTTPS tunneling
 - **Production**: Ensure all MCP server endpoints use valid HTTPS certificates
 
+### ADK Web Type Introspection Requirements
+
+- **Annotated Import**: Files that define LangChain `@tool`-decorated functions must import `Annotated` from `typing`, even if not used directly
+- **Module-Level Definition**: Tool functions decorated with `@tool` must be defined at module level (not nested inside other functions)
+- **Reason**: ADK Web's automatic function calling utility uses `typing.get_type_hints()` to introspect tool signatures at runtime, which requires access to the module's global namespace
+- **Error Symptom**: `NameError: name 'Annotated' is not defined` when running `adk web` and executing queries
+- **Solution**:
+  1. Add `from typing import Annotated` to module imports with `# noqa: F401` comment
+  2. Define `@tool`-decorated functions at module level (not nested)
+  3. Clear Python bytecode cache: `find . -name "*.pyc" -delete && find . -name "__pycache__" -delete`
+- **Affected Files**: `sre_agent/agent.py` (any file creating LangChain tools for ADK)
+- **Example**:
+
+  ```python
+  from typing import Annotated, Dict  # noqa: F401 - Annotated needed for ADK type introspection
+  from langchain_core.tools import tool
+
+  # ✅ CORRECT: Tool defined at module level
+  @tool
+  def my_tool(query: str) -> str:
+      """Tool description."""
+      return "result"
+
+  def get_tool():
+      return my_tool
+
+  # ❌ INCORRECT: Tool nested inside function (causes NameError)
+  # def create_tool():
+  #     @tool
+  #     def my_tool(query: str) -> str:
+  #         return "result"
+  #     return my_tool
+  ```
+
 ## Development Workflows
 
 ### Adding New Agent Capabilities

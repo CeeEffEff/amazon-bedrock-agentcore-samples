@@ -37,7 +37,7 @@ export SRE_BACKEND_API_KEY="your-backend-api-key"
 # Optional
 export GCP_LOCATION="us-central1"
 export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
-export MODEL_NAME="gemini-2.0-flash"
+export MODEL_NAME="gemini-2.5-flash"
 ```
 
 ---
@@ -314,7 +314,7 @@ Loads tools from a single backend.
 def create_agent(
     self,
     agent_type: str,
-    model: str = "gemini-2.0-flash",
+    model: str = "gemini-2.5-flash",
     instruction: Optional[str] = None,
     tools: Optional[List[OpenAPIToolset]] = None,
 ) -> Agent
@@ -358,7 +358,7 @@ Creates a Runner for the agent.
 | `SRE_BACKEND_API_KEY` | Yes | - | Backend API key |
 | `GCP_LOCATION` | No | us-central1 | GCP region |
 | `GOOGLE_APPLICATION_CREDENTIALS` | No | - | Service account JSON |
-| `MODEL_NAME` | No | gemini-2.0-flash | Model to use |
+| `MODEL_NAME` | No | gemini-2.5-flash | Model to use |
 | `LOG_LEVEL` | No | INFO | Logging level |
 
 ### Backend URLs (Optional)
