@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import asyncio
 import json
 import logging
 import os
@@ -420,15 +421,61 @@ User's query: {current_query}
                     ),
                 ]
 
-                # Use the planning agent with memory tools
-                plan_response = await self.planning_agent.ainvoke(
-                    {"messages": messages}
+                # Use the planning agent with memory tools (with timeout protection)
+                plan_response = await asyncio.wait_for(
+                    self.planning_agent.ainvoke({"messages": messages}),
+                    timeout=120.0,  # 120 second timeout (matches agent execution timeout)
                 )
 
+                # Debug logging for plan_response structure
+                logger.info(f"plan_response type: {type(plan_response)}")
+                logger.info(f"plan_response is None: {plan_response is None}")
+                if plan_response:
+                    if isinstance(plan_response, dict):
+                        logger.info(f"plan_response keys: {plan_response.keys()}")
+                        if "messages" in plan_response:
+                            msg_count = len(plan_response["messages"])
+                            logger.info(f"messages count: {msg_count}")
+                            if plan_response["messages"]:
+                                final_msg = plan_response["messages"][-1]
+                                logger.info(f"final_message type: {type(final_msg)}")
+                                msg_class = final_msg.__class__.__name__
+                                logger.info(f"final_message class: {msg_class}")
+                                if hasattr(final_msg, "content"):
+                                    content_type = type(final_msg.content)
+                                    logger.info(
+                                        f"final_message.content type: {content_type}"
+                                    )
+                                    content_preview = str(final_msg.content)[:200]
+                                    logger.info(
+                                        f"final_message.content preview: "
+                                        f"{content_preview}"
+                                    )
+                        else:
+                            logger.warning("plan_response has no 'messages' key")
+                    else:
+                        response_type = type(plan_response)
+                        logger.warning(f"plan_response is not a dict: {response_type}")
+
                 # Extract the final message content
+                plan_text = "UNABLE TO LOCATE PLAN"
                 if plan_response and "messages" in plan_response:
                     final_message = plan_response["messages"][-1]
-                    plan_text = final_message.content
+                    if isinstance(final_message.content, str):
+                        plan_text = final_message.content
+                    elif (
+                        isinstance(final_message.content, list)
+                        and final_message.content
+                    ):
+                        text_parts = []
+                        for item in final_message.content:
+                            if isinstance(item, str):
+                                text_parts.append(item)
+                            elif isinstance(item, dict) and "text" in item:
+                                text_parts.append(item["text"])
+                            elif hasattr(item, "text"):
+                                text_parts.append(item.text)
+                        plan_text = " ".join(text_parts)
 
                     # Always log the complete planning agent response
                     logger.info(f"Planning agent original response: {plan_text}")
@@ -514,6 +561,18 @@ User's query: {current_query}
                 else:
                     raise ValueError("No response from planning agent")
 
+            except asyncio.TimeoutError:
+                logger.error(
+                    "Planning agent timed out after 120 seconds, falling back to structured_llm"
+                )
+                # Fall through to structured_llm fallback
+                structured_llm = self.llm.with_structured_output(InvestigationPlan)
+                plan = await structured_llm.ainvoke(
+                    [
+                        SystemMessage(content=planning_prompt),
+                        HumanMessage(content=current_query),
+                    ]
+                )
             except Exception as e:
                 logger.error(
                     f"Error using planning agent with memory tools: {e}", exc_info=True

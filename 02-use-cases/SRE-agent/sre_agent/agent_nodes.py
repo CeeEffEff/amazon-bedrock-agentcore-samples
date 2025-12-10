@@ -89,9 +89,11 @@ class BaseAgentNode:
         tools: List[BaseTool],
         llm_provider: str = "bedrock",
         agent_metadata: AgentMetadata = None,
+        store_messages: bool = False,
         **llm_kwargs,
     ):
         self.memory_bank_id = llm_kwargs.get("agent_engine_id")
+        self.store_messages = store_messages
         # Use agent_metadata if provided, otherwise fall back to individual parameters
         if agent_metadata:
             self.name = agent_metadata.display_name
@@ -177,7 +179,11 @@ class BaseAgentNode:
             # Initialize conversation memory manager for automatic message tracking
             conversation_manager = None
             user_id = state.get("user_id")
-            if user_id:
+            if not self.store_messages:
+                logger.info(
+                    f"{self.name} - Skipping conversation memory"
+                )
+            elif user_id:
                 try:
                     # Get region from llm_kwargs if available
                     region = (

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 from typing import AsyncGenerator, Union
 
 from google.adk.agents.base_agent import BaseAgent
@@ -25,6 +26,8 @@ from pydantic import ConfigDict
 from typing_extensions import override
 
 from sre_agent.agent_state import AgentState
+
+logger = logging.getLogger(__name__)
 
 
 def _get_last_human_messages(events: list[Event]) -> list[HumanMessage]:
@@ -43,6 +46,32 @@ def _get_last_human_messages(events: list[Event]) -> list[HumanMessage]:
         if event.author == "user" and event.content and event.content.parts:
             messages.append(HumanMessage(content=event.content.parts[0].text))
     return list(reversed(messages))
+
+
+def _create_initial_state(ctx: InvocationContext) -> AgentState:
+    """Creates initial state for first-time session initialization.
+
+    Args:
+      ctx: the invocation context containing session and user information
+
+    Returns:
+      initialized AgentState dictionary with default values
+    """
+    return {
+        "messages": [],
+        "next": "supervisor",
+        "agent_results": {},
+        "current_query": ctx.user_content.parts[0].text,
+        "metadata": {},
+        "requires_collaboration": False,
+        "agents_invoked": [],
+        "final_response": None,
+        "auto_approve_plan": True,  # Auto-approve in adk web mode
+        "user_id": ctx.user_id,
+        "actor_id": ctx.user_id,
+        "session_id": ctx.session.id,
+        "session_name": ctx.session.id,
+    }
 
 
 class LangGraphAgent(BaseAgent):
@@ -75,35 +104,67 @@ class LangGraphAgent(BaseAgent):
         graph: CompiledStateGraph = self.graph
         try:
             current_graph_state = graph.get_state(config)
-            graph_messages = current_graph_state.values.get("messages", []) if current_graph_state.values else []
+            graph_messages = (
+                current_graph_state.values.get("messages", [])
+                if current_graph_state.values
+                else []
+            )
         except ValueError as e:
-            current_graph_state: AgentState = {
-                "messages": [],
-                "next": "supervisor",
-                "agent_results": {},
-                "current_query": ctx.user_content.parts[0].text,
-                "metadata": {},
-                "requires_collaboration": False,
-                "agents_invoked": [],
-                "final_response": None,
-                "auto_approve_plan": True,  # Auto-approve in adk web mode
-                "user_id": ctx.user_id,
-                "actor_id": ctx.user_id,
-                "session_id": ctx.session.id,
-                "session_name": ctx.session
-            }
+            logger.info(
+                "No existing state found for thread_id '%s', initializing new session: %s",
+                ctx.session.id,
+                str(e),
+            )
+            current_graph_state = _create_initial_state(ctx)
             graph_messages = []
 
-        messages = [SystemMessage(content=self.instruction)] if self.instruction and not graph_messages else []
+        messages = (
+            [SystemMessage(content=self.instruction)]
+            if self.instruction and not graph_messages
+            else []
+        )
         # Add events to messages (evaluating the memory used; parent agent vs checkpointer)
         messages += _get_last_human_messages(ctx.session.events)
         # messages += self._get_messages(ctx.session.events)
         current_graph_state["messages"] = messages
-        current_graph_state["current_query"] = messages[-1].content
-        # Use the Runnable
-        final_state = await self.graph.ainvoke(current_graph_state, config)
-        result = final_state["messages"][-1].content
 
+        # Guard against empty messages list
+        if not messages:
+            raise ValueError("No user messages found in session events")
+
+        current_graph_state["current_query"] = messages[-1].content
+
+        # Stream with updates mode to get per-node outputs
+        # Track the final state during streaming instead of calling get_state() later
+        final_state_values = None
+        async for chunk in self.graph.astream(
+            current_graph_state, config, stream_mode="updates"
+        ):
+            # chunk = {node_name: state_update}
+            for node_name, state_update in chunk.items():
+                # Capture the latest state update
+                final_state_values = state_update
+
+                # Yield ADK event for this node
+                node_output = self._format_node_output(node_name, state_update)
+                yield Event(
+                    invocation_id=ctx.invocation_id,
+                    author=node_name,
+                    branch=ctx.branch,
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part.from_text(text=node_output)],
+                    ),
+                )
+
+        # Extract result from the final state captured during streaming
+        # Guard against no state updates or empty messages
+        if not final_state_values or not final_state_values.get("messages"):
+            result = "No response generated"
+        else:
+            result = final_state_values["messages"][-1].content
+
+        # Yield final result event
         result_event = Event(
             invocation_id=ctx.invocation_id,
             author=self.name,
@@ -115,7 +176,41 @@ class LangGraphAgent(BaseAgent):
         )
         yield result_event
 
-    def _get_messages(self, events: list[Event]) -> list[Union[HumanMessage, AIMessage]]:
+    def _format_node_output(self, node_name: str, state_update: dict) -> str:
+        """Formats node output for display in ADK events.
+
+        Extracts meaningful content from the state update. If state_update contains
+        "messages", extracts the last message content. Otherwise, provides a summary
+        of node completion.
+
+        Args:
+            node_name: The name of the LangGraph node that executed
+            state_update: The state update dictionary from the node execution
+
+        Returns:
+            Formatted string describing the node output
+        """
+        # Check if state_update contains messages
+        if "messages" in state_update and state_update["messages"]:
+            messages = state_update["messages"]
+            # Get the last message content
+            if isinstance(messages, list) and len(messages) > 0:
+                last_message = messages[-1]
+                if hasattr(last_message, "content"):
+                    return f"[{node_name}] {last_message.content}"
+                else:
+                    return f"[{node_name}] {str(last_message)}"
+
+        # Check for final_response in state_update
+        if "final_response" in state_update and state_update["final_response"]:
+            return f"[{node_name}] {state_update['final_response']}"
+
+        # Default: just indicate node completed
+        return f"[{node_name}] completed"
+
+    def _get_messages(
+        self, events: list[Event]
+    ) -> list[Union[HumanMessage, AIMessage]]:
         """Extracts messages from given list of events.
 
         If the developer provides their own memory within langgraph, we return the
@@ -133,7 +228,9 @@ class LangGraphAgent(BaseAgent):
         else:
             return self._get_conversation_with_agent(events)
 
-    def _get_conversation_with_agent(self, events: list[Event]) -> list[Union[HumanMessage, AIMessage]]:
+    def _get_conversation_with_agent(
+        self, events: list[Event]
+    ) -> list[Union[HumanMessage, AIMessage]]:
         """Extracts messages from given list of events.
 
         Args:
