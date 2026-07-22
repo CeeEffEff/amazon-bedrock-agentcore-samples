@@ -137,7 +137,7 @@ markupsafe==3.0.2
     # via jinja2
 matplotlib==3.10.6
     # via finance-assistant (pyproject.toml)
-mcp==1.13.1
+mcp==1.28.1
     # via strands-agents
 mdurl==0.1.2
     # via markdown-it-py
@@ -189,7 +189,7 @@ pathable==0.4.4
     # via jsonschema-path
 peewee==3.18.2
     # via yfinance
-pillow==11.3.0
+pillow==12.3.0
     # via
     #   matplotlib
     #   strands-agents-tools
